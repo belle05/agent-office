@@ -3531,6 +3531,7 @@ PAGE = r"""<!DOCTYPE html>
     gap:4px;padding:6px 8px;font-size:8px;color:#fff;pointer-events:none;}
   #hud .pill{background:rgba(0,0,0,.42);padding:4px 7px;border-radius:4px;}
   #hud #hud-ask{background:rgba(120,84,0,.72);}
+  #hud #hud-ask .monster{color:#ff8a8a;}
   #hud .dim{opacity:.6;}
   #dbody section.ask{background:#fff6d6;border:2px solid #e3b021;border-radius:6px;padding:10px 12px;}
   #dbody section.ask.snoozed{background:#eef3ee;border-color:#9fb8a2;}
@@ -3538,6 +3539,14 @@ PAGE = r"""<!DOCTYPE html>
   #dbody section.ask .box{border-left-color:#e3b021;font-size:12px;}
   #dbody .asknote{font-size:9px;color:var(--card-ink-lo);margin-top:8px;line-height:1.7;}
   #dfoot button#d-snooze{background:#fff6d6;color:#5a4300;border-color:#e3b021;}
+  #dfoot button#d-later{background:#f3e3cc;color:#4a2e14;border-color:#a8743f;}
+  #hud #hud-later{background:rgba(96,58,24,.72);}
+  #kbody .krow{display:flex;align-items:flex-start;gap:8px;}
+  #kbody .k-main{flex:1 1 auto;min-width:0;}
+  #kbody .k-act,#khead #k-all{font-family:inherit;flex:0 0 auto;cursor:pointer;border-radius:4px;
+    background:#f3e3cc;color:#4a2e14;border:1px solid #a8743f;font-size:12px;line-height:1;padding:5px 6px;}
+  #kbody .k-act:hover,#khead #k-all:hover{background:#ead2b0;}
+  #khead #k-all{font-size:9px;padding:5px 8px;margin-left:auto;}
   #kbody .k-ask{display:inline-block;margin-right:4px;}
   #kbody .k-ask.snz{opacity:.45;}
   #tip{position:absolute;left:40px;bottom:8px;font-size:7px;color:#fff;
@@ -3641,6 +3650,7 @@ PAGE = r"""<!DOCTYPE html>
           <span class="pill" id="hud-wait">in kitchen: 0</span>
           <span class="pill" id="hud-ask" style="display:none"></span>
           <span class="pill" id="hud-beach" style="display:none">on beach: 0</span>
+          <span class="pill" id="hud-later" style="display:none">&#9749; later: 0</span>
           <span class="pill" id="hud-subs" style="display:none">subagents: 0</span>
           <span class="pill" id="hud-wf" style="display:none">workflows: 0</span>
         </div>
@@ -3663,6 +3673,7 @@ PAGE = r"""<!DOCTYPE html>
             <div id="dfoot">
               <button id="d-snooze" style="display:none">&#128524; NOT NOW</button>
               <button id="d-finish">&#127958; SEND TO BEACH</button>
+              <button id="d-later" style="display:none">&#9749; LATER</button>
               <button id="d-open">OPEN TRANSCRIPT FILE (.jsonl)</button>
               <button id="d-copy" class="ghost">COPY SESSION ID</button>
             </div>
@@ -3672,6 +3683,7 @@ PAGE = r"""<!DOCTYPE html>
           <div id="kdialog">
             <div id="khead">
               <div class="who" id="k-title">In the kitchen</div>
+              <button id="k-all" title="park everyone in the kitchen at the coffee corner">&#9749; ALL LATER</button>
               <button id="k-x" title="close">X</button>
             </div>
             <div id="kbody"></div>
@@ -3904,13 +3916,61 @@ function seedDemoSnoozes(list){
 }
 function setSnooze(a, on){
   if(!isAsking(a)) return;
-  if(on) snoozed[snoozeKey(a)]=Date.now(); else delete snoozed[snoozeKey(a)];
+  const wasMonster = monsterIds.has(a.id);
+  if(on){ snoozed[snoozeKey(a)]=Date.now(); markCalm(a.id); } else delete snoozed[snoozeKey(a)];
   saveSnoozed();
   rebuild();
   const p=people.find(q=>q.id===a.id), now=performance.now();
-  if(p && on){ p.bubbleTool=false; p.bubbleText='ok \u{1F60C}'; p.bubbleStart=now; p.bubbleUntil=now+7000; }
-  toast(on ? 'ok \u{1F60C} '+nameFor(a.id)+' will wait quietly' : nameFor(a.id)+' is asking again \u2753');
+  if(p && on && !wasMonster){ p.bubbleTool=false; p.bubbleText='ok \u{1F60C}'; p.bubbleStart=now; p.bubbleUntil=now+7000; }
+  toast(on ? (wasMonster ? 'phew \u{1F633} '+nameFor(a.id)+' calmed down' : 'ok \u{1F60C} '+nameFor(a.id)+' will wait quietly')
+           : nameFor(a.id)+' is asking again \u2753');
 }
+// ---- ☕ coffee corner: chats parked to "approach later" (out of the kitchen crowd) ----
+// Stored as { id: parkedAtSeconds } (ids + times only). A parked chat goes back to the normal
+// flow when the user un-parks it, or by itself once it starts a NEW turn: it turns WORKING, or
+// its last-activity mtime moves past the park time. Beach wins: marking it finished un-parks.
+const LATER_KEY = 'office_later', LATER_MAX_AGE_MS = 3*86400000, LATER_MAX = 200, LATER_SLACK_S = 1;
+let laterInfo = (()=>{ try{ const r=JSON.parse(localStorage.getItem(LATER_KEY)||'{}');
+  return (r && typeof r==='object' && !Array.isArray(r)) ? r : {}; }catch(e){ return {}; } })();
+function saveLater(){ localStorage.setItem(LATER_KEY, JSON.stringify(laterInfo)); }
+function isParked(id){ return laterInfo[id]!=null; }
+function pruneLater(){
+  const nowS=Date.now()/1000; let changed=false;
+  for(const id of Object.keys(laterInfo)){
+    const at=laterInfo[id];
+    if(typeof at!=='number' || (nowS-at)*1000>LATER_MAX_AGE_MS || finishedIds.has(id)){ delete laterInfo[id]; changed=true; }
+  }
+  const ids=Object.keys(laterInfo);
+  if(ids.length>LATER_MAX){ ids.sort((a,b)=>laterInfo[a]-laterInfo[b]).slice(0,ids.length-LATER_MAX)
+    .forEach(id=>delete laterInfo[id]); changed=true; }
+  if(changed) saveLater();
+}
+// a new turn since parking (or the beach) sends the chat back; returns the ids released
+function autoUnpark(list){
+  const back=[];
+  for(const a of list){
+    const at=laterInfo[a.id]; if(at==null) continue;
+    if(a.status==='working' || (typeof a.mtime==='number' && a.mtime>at+LATER_SLACK_S)){
+      delete laterInfo[a.id]; back.push(a.id); }
+  }
+  if(back.length) saveLater();
+  return back;
+}
+function setParked(ids, on){
+  const nowS=Date.now()/1000; let n=0;
+  for(const id of ids){
+    const a=agents.find(x=>x.id===id);
+    if(on){
+      if(!a || a.status==='working') continue;       // a running chat would bounce straight back
+      if(finishedIds.has(id)){ finishedIds.delete(id); saveFinished(); }
+      laterInfo[id]=Math.max(nowS, (a && typeof a.mtime==='number') ? a.mtime : 0); markCalm(id); n++;
+    } else if(laterInfo[id]!=null){ delete laterInfo[id]; n++; }
+  }
+  if(n){ saveLater(); rebuild(); }
+  return n;
+}
+let cafeAssign = {};    // agent id -> café seat index (CAFE_SEATS.length = in the "+N" mug stack)
+let cafeHits = [];      // per-frame hover/click rects of the café table, sign, chairs + mug stack
 let knockAssign = {};   // agent id -> stable front-of-glass knock spot index
 let snoozeHits = [];    // per-frame click rects of the "not now" chips
 let glassTaps = [];     // knuckle-tap ripples on the "glass" (screen space; capped, auto-expire)
@@ -3918,6 +3978,37 @@ let askSeen = null;     // id -> question_id last seen asking (null until the fi
 const KNOCK_XS = [0.5, 0.31, 0.69, 0.17, 0.83, 0.41, 0.59];   // fractions of W along the front edge
 const KNOCK_Y = H - 34;  // anchor: legs run off the bottom edge -- pressed right up to the glass
 const KNOCK_SC = 2.3;    // drawn bigger: closer to the viewer
+
+// ---- 👹 monster mode: an asker left unanswered for an hour turns into a monster that stomps
+// to the glass and claws cracks into it. The clock starts at max(asked_at, last calm-down):
+// "not now" and café parking stamp a calm (ids + ms only), so a NEW question that shows up after
+// a calm never monsters sooner than an hour after that calm, even if its asked_at is older.
+// window.__monsterAfterMs (ms) overrides the hour for testing.
+const MONSTER_AFTER_MS = 3600000, MONSTER_K = 1.25, MORPH_MS = 1000, UNMORPH_MS = 700;
+const CRACK_FADE_MS = 1500, CRACK_BOX_W = 132, CRACK_BOX_H = 104;
+// 5 fields x 132x104 ~= 17% of the 704x576 canvas: the glass never gets more than ~20% cracked
+const CRACK_FIELDS_MAX = 5, CRACK_SEGS_MAX = 60, CRACK_SEGS_TOTAL = 280, SHARDS_MAX = 48;
+const CALM_KEY = 'office_monster_calm', CALM_MAX = 200, CALM_MAX_AGE_MS = 3*86400000;
+let calmInfo = (()=>{ try{ const r=JSON.parse(localStorage.getItem(CALM_KEY)||'{}');
+  return (r && typeof r==='object' && !Array.isArray(r)) ? r : {}; }catch(e){ return {}; } })();
+function markCalm(id){
+  const now=Date.now(); calmInfo[id]=now;
+  for(const k of Object.keys(calmInfo)) if(typeof calmInfo[k]!=='number' || now-calmInfo[k]>CALM_MAX_AGE_MS) delete calmInfo[k];
+  const ks=Object.keys(calmInfo);
+  if(ks.length>CALM_MAX) ks.sort((a,b)=>calmInfo[a]-calmInfo[b]).slice(0,ks.length-CALM_MAX).forEach(k=>delete calmInfo[k]);
+  localStorage.setItem(CALM_KEY, JSON.stringify(calmInfo));
+}
+function monsterAfterMs(){ const v=window.__monsterAfterMs; return (typeof v==='number' && isFinite(v) && v>=0) ? v : MONSTER_AFTER_MS; }
+function monsterOverMs(a){
+  const start=Math.max(((a && a.asked_at) || Date.now()/1000)*1000, calmInfo[a.id]||0);
+  return Date.now() - start - monsterAfterMs();
+}
+function monsterDue(a){ return isAsking(a) && !isSnoozed(a) && !isParked(a.id) && !finishedIds.has(a.id) && monsterOverMs(a)>=0; }
+let monsterIds = new Set();  // ids rebuild() turned into monsters (kitchen askers only)
+let cracks = {};             // id -> {ox,oy,box,segs,scratches,fadeStart} crack field on the glass
+let shards = [];             // tiny glass bits knocked off by claw hits (capped, auto-expire)
+let shakeUntil = 0, lastGrowlAt = 0, nextMonsterCheck = 0;
+function knockScaleAt(y){ const top=H-Math.round(H*0.40), u=Math.max(0, Math.min(1, (y-top)/(KNOCK_Y-top))); return SC + (KNOCK_SC-SC)*u; }
 
 // ---- ambient random events (pure scenery; never clickable / never hit-tested) ----
 // One dog OR cat OR agent-relocate fires every 30-60s, scheduled inside tick() off
@@ -3931,11 +4022,27 @@ let nextPlaneAt = 0;                // performance.now() ms of the next window f
 // stable kitchen floor spots (hand-placed, ≥~44px apart, CLEAR of the fridge/counter,
 // the lounge table+poufs, the couch, the REFRESH! machine and the wall signs). Used
 // for waiter scatter AND as relocate targets so agents never stack.
+// All spots sit RIGHT of the coffee corner (CAFE.x1), which owns the floor under the
+// COFFEE sign between the fridge and the counter.
 const KSPOTS = [
-  [95,432],[185,428],[280,433],[360,429],           // band in front of the counter (kept left of BEACH_X)
-  [60,460],[125,460],[230,470],[315,466],           // mid floor (between fridge and beach)
+  [185,428],[232,430],[280,433],[360,429],          // band in front of the counter (kept left of BEACH_X)
+  [222,472],[315,466],[272,505],[378,492],          // mid floor (between the lounge and the beach)
   [255,548],[320,545],[365,540]                     // front-centre gap (between table and beach)
 ];
+
+// ☕ coffee corner geometry (canvas px). The nook spans x0..x1 / y0..y1 on the kitchen floor
+// under the "COFFEE > CODE > CONQUER" sign: fridge to its left, counter to its right, the
+// lounge table below. Furniture is drawn x SC about the table anchor (TX,TY); seats are
+// sprite anchors (same anchor convention as a standing agent, so hover/glyphs line up).
+const CAFE = (()=>{
+  const T=H-Math.round(H*0.40), TX=93, TY=T+94, s=SC;
+  return { x0:40, x1:148, y0:T+30, y1:T+122, TX, TY,
+    seats:[ {x:Math.round(TX-21*s), y:TY+1, side:-1},      // left of the table
+            {x:Math.round(TX+21*s), y:TY+1, side:1},       // right of the table
+            {x:TX, y:Math.round(TY-14*s), side:0} ],       // behind it (partly hidden by the top)
+    sign:{ x:10, y:T+96, w:28, h:24 } };
+})();
+const CAFE_SEATS = CAFE.seats;
 
 // stable BEACH rest spots for finished agents (all in the right band, x > BEACH_X and
 // LEFT of SHORE_X so they sit on the sand, clear of the ocean and the umbrella).
@@ -4045,10 +4152,7 @@ function drawRooms(){
 
 // desk scale for a WORK person (seated or walking in); SC for everyone else.
 function pscale(p){
-  if(p && p.kind==='knock'){   // grows as it walks toward the viewer
-    const top=H-Math.round(H*0.40), u=Math.max(0, Math.min(1, (p.y-top)/(KNOCK_Y-top)));
-    return SC + (KNOCK_SC-SC)*u;
-  }
+  if(p && p.kind==='knock') return knockScaleAt(p.y);   // grows as it walks toward the viewer
   return (p && p.kind==='work' && p.deskScale) ? p.deskScale : SC;
 }
 
@@ -4063,7 +4167,8 @@ function rebuild(){
   const beachers = active.filter(a=>finishedIds.has(a.id));
   const rest = active.filter(a=>!finishedIds.has(a.id));
   const workers = rest.filter(a=>a.status==='working');
-  const waiters = rest.filter(a=>a.status!=='working');
+  const parked  = rest.filter(a=>a.status!=='working' && isParked(a.id));    // ☕ coffee corner
+  const waiters = rest.filter(a=>a.status!=='working' && !isParked(a.id));
 
   const next = [];
   const prevById = {}; people.forEach(p=>prevById[p.id]=p);
@@ -4086,8 +4191,17 @@ function rebuild(){
   waiters.forEach(a=>{ if(seatAssign[a.id]==null){ let i=0; while(usedSeats.has(i)) i++; seatAssign[a.id]=i; usedSeats.add(i); } });
   const usedBeach = new Set(Object.values(beachAssign));
   beachers.forEach(a=>{ if(beachAssign[a.id]==null){ let i=0; while(usedBeach.has(i)) i++; beachAssign[a.id]=i; usedBeach.add(i); } });
-  // unanswered, un-snoozed question forms walk up to the glass (they keep their kitchen seat)
-  const knockers = waiters.filter(a=>a.asking==='form' && !isSnoozed(a));
+  // café: seats are stable once taken; a freed seat goes to the longest-parked chat in the stack
+  const parkedIds = new Set(parked.map(a=>a.id)), nSeats = CAFE_SEATS.length;
+  Object.keys(cafeAssign).forEach(id=>{ if(!parkedIds.has(id)) delete cafeAssign[id]; });
+  const usedCafe = new Set(Object.values(cafeAssign).filter(i=>i<nSeats));
+  parked.filter(a=>!(cafeAssign[a.id]<nSeats)).sort((a,b)=>laterInfo[a.id]-laterInfo[b.id]).forEach(a=>{
+    let i=0; while(usedCafe.has(i)) i++;
+    cafeAssign[a.id] = i<nSeats ? i : nSeats; if(i<nSeats) usedCafe.add(i); });
+  // unanswered, un-snoozed question forms walk up to the glass (they keep their kitchen seat);
+  // monsters of either kind march there too
+  monsterIds = new Set(waiters.filter(monsterDue).map(a=>a.id));
+  const knockers = waiters.filter(a=>(a.asking==='form' && !isSnoozed(a)) || monsterIds.has(a.id));
   const knockIds = new Set(knockers.map(a=>a.id));
   Object.keys(knockAssign).forEach(id=>{ if(!knockIds.has(id)) delete knockAssign[id]; });
   const usedKnock = new Set(Object.values(knockAssign));
@@ -4205,6 +4319,22 @@ function rebuild(){
     }));
   });
 
+  // ☕ coffee corner: parked chats walk to a café seat; overflow walks to the table and then
+  // joins the "+N" mug stack (not drawn once there -- listed on hover instead).
+  parked.forEach(a=>{
+    const old = prevById[a.id];
+    const si = cafeAssign[a.id], seat = si<nSeats ? CAFE_SEATS[si] : null;
+    const home = seat ? { x:seat.x, y:seat.y } : { x:CAFE.TX, y:CAFE.TY+6 };
+    const cameFromElsewhere = !old || old.kind!=='cafe' || !old.home || old.home.x!==home.x || old.home.y!==home.y;
+    next.push(Object.assign(old||{}, {
+      id:a.id, agent:a, kind:'cafe',
+      x: old? old.x : W*0.5, y: old? old.y : k.y+8,
+      home, vx:0, vy:0, relocHome:null, stack:!seat, seatSide: seat ? seat.side : 0,
+      mode: cameFromElsewhere ? 'walk' : old.mode,
+      seed:hash(a.id), variant:a.variant, feat:featuresForAgent(a),
+    }));
+  });
+
   // filtered-out scheduled agents: if they were on screen, keep them around just long
   // enough to walk off the bottom edge (a tidy "exit"); ones that were never visible
   // are simply omitted. Turning the filter back off re-adds them via the normal
@@ -4226,16 +4356,34 @@ function rebuild(){
   }
 
   people = next;
+  // monster transitions: morph in place, or shrink back with a sheepish "sorry" (and fade the cracks)
+  const pnow = performance.now();
+  for(const p of next){
+    const due = monsterIds.has(p.id);
+    if(due && !p.monster){
+      Object.assign(p, { monster:true, morphStart:pnow, morphUntil:pnow+MORPH_MS, unmorphUntil:0, clawKey:null, clawHit:false });
+      playGrowl();
+    } else if(!due && p.monster){
+      Object.assign(p, { monster:false, morphUntil:0, clawHit:false, calmScale:knockScaleAt(p.y)*MONSTER_K,
+        unmorphStart:pnow, unmorphUntil:pnow+UNMORPH_MS,
+        bubbleTool:false, bubbleText:'sorry \u{1F633}', bubbleStart:pnow, bubbleUntil:pnow+6000 });
+    }
+  }
+  for(const id in cracks) if(!monsterIds.has(id) && cracks[id].fadeStart==null) cracks[id].fadeStart=pnow;
   document.getElementById('hud-work').textContent = 'working: '+workers.length;
   document.getElementById('hud-wait').textContent = 'in kitchen: '+(waiters.length-knockers.length);
   const askers = rest.filter(isAsking), nSnz = askers.filter(isSnoozed).length;
   const ha = document.getElementById('hud-ask');
   ha.innerHTML = '&#10067; waiting on you: '+(askers.length-nSnz)+
+    (monsterIds.size ? ' <span class="monster" title="monsters loose">\u{1F479}'+monsterIds.size+'</span>' : '')+
     (nSnz ? ' <span class="dim">(+'+nSnz+' snoozed)</span>' : '');
   ha.style.display = askers.length ? '' : 'none';
   const hb=document.getElementById('hud-beach');
   hb.textContent = 'on beach: '+beachers.length;
   hb.style.display = beachers.length ? '' : 'none';   // only show the pill when in use
+  const hl=document.getElementById('hud-later');
+  hl.textContent = '\u2615 later: '+parked.length;
+  hl.style.display = parked.length ? '' : 'none';
   // running subagents + active workflow runs across all agents (only shown when in use)
   const subCount = agents.reduce((n,a)=>n+(a.subs||0)+(a.wf_running_agents||0),0);
   const wfCount  = agents.reduce((n,a)=>n+((a.workflows||[]).length),0);
@@ -4994,6 +5142,7 @@ function drawKitchenProps(){
   const sgx=58, sgy=T+3; px(sgx-2,sgy-2,90,24,PAL.woodDk); px(sgx,sgy,86,20,PAL.paper);
   ctx.fillStyle=PAL.ink; ctx.font='5px "Press Start 2P", monospace';
   ctx.fillText('COFFEE >', sgx+6, sgy+9); ctx.fillText('CODE > CONQUER', sgx+6, sgy+17);
+  drawCafeBack();   // ☕ the coffee corner nook right under the sign
 
   // (the "DO GOOD WORK" poster now hangs in the office; a "RETIRED AGENTS" beach
   //  sign takes its place -- both drawn elsewhere)
@@ -5192,6 +5341,128 @@ function drawBeachProps(){
   px(sx,sy,1,1,sl);                                                    // centre glint
   px(x0+164,y1-22,5,3,'#f2ddc4'); px(x0+165,y1-21,3,1,'#d9b48c');     // small shell
   drawBeachSign();
+}
+
+// ---- ☕ coffee corner: the "approach later" nook under the COFFEE sign ----
+// Chairs, the A-frame sign and the plant are background (drawn with the kitchen props); the
+// round table is depth-sorted with the people so the sitters read as sitting AT it. Every
+// piece registers its rect in cafeHits -- the ONLY places the corner takes hover/clicks.
+const CAFE_WOOD='#6b4428', CAFE_WOOD_HI='#8a5a36', CAFE_IRON='#3a3530', CAFE_SEAT='#b5523b';
+const CAFE_MUGS=[PAL.mugA, PAL.mugB, PAL.mugC, '#37b56c'];
+function cafeHidden(p){ return p.kind==='cafe' && p.stack && p.mode==='idle'; }
+function cafeRect(x0, y0, x1, y1, kind, extra){ cafeHits.push(Object.assign({x0, y0, x1, y1, kind}, extra||{})); }
+function cafeChair(seat){
+  const x=seat.x, y=seat.y;
+  ctx.save(); scaleAbout(x, y, SC);
+  ctx.fillStyle='rgba(0,0,0,.16)'; ctx.beginPath(); ctx.ellipse(x,y+16,11,3,0,0,Math.PI*2); ctx.fill();
+  px(x-10,y-13,20,3,CAFE_WOOD); px(x-10,y-13,20,1,CAFE_WOOD_HI);          // bentwood top rail
+  px(x-10,y-11,2,15,CAFE_WOOD); px(x+8,y-11,2,15,CAFE_WOOD);              // back posts
+  px(x-8,y-6,16,1,shade(CAFE_WOOD,-.2));                                  // mid rail
+  px(x-8,y+6,2,10,CAFE_WOOD); px(x+6,y+6,2,10,CAFE_WOOD);                 // legs
+  px(x-6,y+11,12,1,shade(CAFE_WOOD,-.25));                                // stretcher
+  ro(x-10,y+3,20,4,CAFE_SEAT); px(x-10,y+3,20,1,shade(CAFE_SEAT,.3));     // cushioned seat
+  ctx.restore();
+  cafeRect(x-10*SC, y-14*SC, x+10*SC, y+17*SC, 'chair');
+}
+function drawCafeSign(){
+  const s=CAFE.sign, x=s.x, y=s.y, w=s.w;
+  ctx.fillStyle='rgba(0,0,0,.16)'; ctx.fillRect(x, y+23, w, 2);
+  px(x+3,y+17,2,7,CAFE_WOOD); px(x+w-5,y+17,2,7,CAFE_WOOD);               // A-frame legs
+  ro(x,y,w,18,CAFE_WOOD); px(x+2,y+2,w-4,14,PAL.board);                    // framed chalkboard
+  const mx=x+w/2-4;                                                        // chalk mug + steam
+  px(mx,y+5,6,4,PAL.chalk); px(mx+6,y+6,1,2,PAL.chalk); px(mx+1,y+6,4,1,CAFE_WOOD_HI);
+  px(mx+1,y+3,1,1,'rgba(236,230,210,.7)'); px(mx+4,y+3,1,1,'rgba(236,230,210,.7)');
+  ctx.fillStyle=PAL.chalkY; ctx.font='4px "Press Start 2P", monospace'; ctx.textAlign='center';
+  ctx.fillText('LATER', x+w/2, y+15); ctx.textAlign='left';
+  cafeRect(x-1, y-1, x+w+1, y+25, 'sign');
+}
+function drawCafeBack(){
+  smallPlant(42, CAFE.y0+6);                                               // tucked by the fridge
+  drawCafeSign();
+  for(let i=CAFE_SEATS.length-1;i>=0;i--) cafeChair(CAFE_SEATS[i]);        // back chair first
+}
+// the round marble café table; the "+N" overflow stack of mugs sits on it (hover lists them)
+function drawCafeTable(){
+  const x=CAFE.TX, y=CAFE.TY;
+  const stack=people.filter(cafeHidden);
+  ctx.save(); scaleAbout(x, y, SC);
+  const el=(ex,ey,rx,ry,col)=>{ ctx.fillStyle=col; ctx.beginPath(); ctx.ellipse(ex,ey,rx,ry,0,0,Math.PI*2); ctx.fill(); };
+  el(x, y+15, 10, 2.5, 'rgba(0,0,0,.18)');
+  px(x-1,y,3,14,CAFE_IRON); px(x-1,y,1,14,'#5a534c');                    // pedestal
+  el(x, y+14, 7, 2, CAFE_IRON);                                           // foot
+  el(x, y-1, 14, 4.5, '#b9ad99'); el(x, y-2, 13, 4, '#f1ece2');           // rim + marble top
+  el(x-4, y-3, 5, 1.2, 'rgba(255,255,255,.7)');                           // sheen
+  if(stack.length){                                                        // a low pyramid: clear of the back sitter's face
+    [[-7,-8],[1,-8],[-3,-14]].slice(0, Math.min(3, stack.length))
+      .forEach((o,i)=>mug(x+o[0], y+o[1], CAFE_MUGS[(i+stack.length)%CAFE_MUGS.length]));
+    drawPlusBadge(x+1, y-19, stack.length);
+    if(stack.some(p=>isAsking(p.agent))){
+      ctx.font='6px "Press Start 2P", monospace'; ctx.lineWidth=2; ctx.strokeStyle=PAL.outline;
+      ctx.strokeText('?', x+8, y-16); ctx.fillStyle='#ffd84d'; ctx.fillText('?', x+8, y-16);
+    }
+  } else {                                                                 // a bud vase when there's no stack
+    px(x-1,y-7,3,5,'#e8e2d4'); px(x-1,y-7,1,5,'#ffffff'); px(x,y-11,1,4,PAL.leafDk); px(x-1,y-13,3,2,PAL.pink);
+  }
+  ctx.restore();
+  cafeRect(x-15*SC, y-7*SC, x+15*SC, y+16*SC, 'table');
+  if(stack.length) cafeRect(x-8*SC, y-23*SC, x+14*SC, y-1*SC, 'stack', { ids: stack.map(p=>p.id) });
+}
+// a café sitter: same head/hitbox anchor as a standing agent, perched on a chair, both feet
+// dangling, mug in the hand nearest the table -- gentle steam, and a slow sip now and then
+function drawCafeSitter(p, t){
+  const x=Math.round(p.x), y=Math.round(p.y), d=(p.seatSide>0) ? -1 : 1;   // d: +1 mug in the right hand
+  const f=p.feat||featuresFor(p.id||'x');
+  const sk=f.skin, sh=f.shirt, pants=f.pants, shoe='#4a3526';
+  const now=performance.now();
+  const sip=((now + (p.seed%4096)*3) % 6400) < 1300;
+  const ht=sip ? -1 : 0;
+  ro(x-6, y+4, 5, 9, pants); ro(x+1, y+4, 5, 9, pants);                    // shins
+  px(x-6,y+4,5,1,shade(pants,.18)); px(x+1,y+4,5,1,shade(pants,.18));
+  px(x-8, y+13, 7,3, shoe); px(x, y+13, 7,3, shoe);
+  px(x-8, y+13, 7,1, shade(shoe,.32)); px(x, y+13, 7,1, shade(shoe,.32));
+  ro(x-9, y-11, 18, 16, sh);                                                // torso
+  px(x-9,y-11,18,2,shade(sh,.30)); px(x+6,y-10,3,13,shade(sh,-.20)); px(x-9,y+3,18,2,shade(sh,-.16));
+  px(x-2,y-11,4,2,shade(sh,-.28));
+  torsoDetail(x, y-11, 9, 16, sh, f);
+  if(f.messenger) drawEnvelope(x, y-3);
+  const rx = d>0 ? x-14 : x+9;                                              // resting arm in the lap
+  ro(rx, y-7, 5, 8, sh); px(rx, y+1, 5, 3, sk);
+  const ax = d>0 ? x+9 : x-14, ay = sip ? -4 : 0, my = sip ? -6 : 0;       // mug arm
+  ro(ax, y-9+ay, 5, 7, sh); px(ax, y-3+ay, 5, 3, sk);
+  const mx = d>0 ? x+10 : x-17, mc = CAFE_MUGS[p.seed % CAFE_MUGS.length];
+  ro(mx, y-13+my, 7, 7, PAL.paper); px(mx+1, y-12+my, 5, 5, mc);
+  px(d>0 ? mx+7 : mx-2, y-12+my, 2, 4, PAL.paper);                         // handle on the outer side
+  if(!sip){ for(let i=0;i<3;i++){ const yy=y-15-((t*0.9+i*5+(p.seed%7))%9); px(mx+3+((i&1)?1:0), yy, 1, 2, 'rgba(255,255,255,.55)'); } }
+  px(x-3, y-14+ht, 6, 4, sk); px(x-3, y-14+ht, 6, 1, 'rgba(0,0,0,.16)');   // neck + head
+  ro(x-7, y-27+ht, 14, 15, sk);
+  px(x-7,y-13+ht,14,1,'rgba(0,0,0,.10)');
+  drawHairAcc(x, y-25+ht, f); drawFace(x, y-25+ht, f);
+  if(now<angryUntil) drawAngryFace(x, y-25+ht, f);
+}
+// the mug's screen-space centre for a café sitter (where its ❓ badge floats)
+function cafeMugAt(p){ const d=(p.seatSide>0) ? -1 : 1; return { x: p.x + d*13.5*SC, y: p.y - 10*SC }; }
+// a parked chat that is asking: a small ❓ over its mug -- no knocking, no escalation, no chip
+function drawCafeAsk(p, now){
+  const m=cafeMugAt(p), bob=Math.abs(Math.sin(now*0.0025 + p.seed))*1.5;
+  ctx.save(); ctx.font='9px "Press Start 2P", monospace'; ctx.textAlign='center';
+  ctx.lineWidth=3; ctx.strokeStyle=PAL.outline; ctx.strokeText('?', m.x, m.y-10-bob);
+  ctx.fillStyle='#ffd84d'; ctx.fillText('?', m.x, m.y-10-bob); ctx.restore();
+}
+// running subagents of a parked chat: up to 2 small helper gnomes at its feet + a "+N" badge
+function drawCafeHelpers(p, t){
+  const a=p.agent; if(!a || !(a.subs>0)) return;
+  const subs=a.subagents||[], shown=Math.min(2, a.subs), g=0.9, parent=a.title||'';
+  const out=(p.seatSide>0) ? 1 : (p.seatSide<0 ? -1 : 1);
+  for(let i=0;i<shown;i++){
+    const cx=Math.round(p.x + out*(6+i*15)*g - 3), cy=Math.round(p.y + 16*SC - 9*g), foot=cy+9;
+    ctx.save(); scaleAbout(cx, foot, g); drawHelper(cx, cy, t, (hash(p.id)+i*7)%997); ctx.restore();
+    helperHits.push({ x:cx+3*g, y:foot-15*g, r:11*g, sub:subs[i]||null, parent });
+  }
+  if(a.subs>shown){
+    const bx=Math.round(p.x + out*(6+shown*15)*g), by=Math.round(p.y + 16*SC - 22*g);
+    const hw=drawPlusBadge(bx, by, a.subs-shown);
+    helperHits.push({ x:bx, y:by, r:Math.max(hw, 5), badge:true, parent, extra:subs.slice(shown), more:a.subs-shown });
+  }
 }
 
 // a wooden "RETIRED AGENTS" signpost planted in the sand (between umbrella + REFRESH)
@@ -6208,7 +6479,7 @@ function tick(now){
   // one lands it becomes a splat decal. Nothing new spawns once the 3-min deadline passes.
   if(now<angryUntil && now-lastPoopAt>240){
     lastPoopAt=now;
-    const throwers=people.filter(p=>p.kind!=='beach' && p.mode!=='drown' && !p.dead && p.x!=null);
+    const throwers=people.filter(p=>p.kind!=='beach' && p.mode!=='drown' && !p.dead && p.x!=null && !cafeHidden(p));
     const nThrow=throwers.length ? (1 + (Math.random()<0.55?1:0)) : 0;   // a few per second total
     for(let k=0;k<nThrow;k++){
       const p=throwers[(Math.random()*throwers.length)|0];
@@ -6232,6 +6503,14 @@ function tick(now){
     const ds=dt/1000;
     for(let i=glassTaps.length-1;i>=0;i--){ glassTaps[i].age+=ds; if(glassTaps[i].age>=glassTaps[i].life) glassTaps.splice(i,1); }
   }
+  if(shards.length){
+    const ds=dt/1000;
+    for(let i=shards.length-1;i>=0;i--){ const s=shards[i]; s.age+=ds;
+      if(s.age>=s.life){ shards.splice(i,1); continue; }
+      s.vy+=420*ds; s.x+=s.vx*ds; s.y+=s.vy*ds; }
+  }
+  // the monster threshold is time-based: re-check twice a second (polls only come every 4s)
+  if(now>=nextMonsterCheck){ nextMonsterCheck=now+500; if(monsterSetChanged()) rebuild(); }
   // restock vending slots whose can has finished dropping + resting
   for(const k in vendDrops){ if(now-vendDrops[k].start>3200) delete vendDrops[k]; }
   for(const p of people){
@@ -6259,6 +6538,7 @@ function tick(now){
       else { p.vx=p.vy=0; }
       continue;
     }
+    if((p.morphUntil && now<p.morphUntil) || (p.unmorphUntil && now<p.unmorphUntil)){ p.vx=p.vy=0; continue; }
     if(p.kind==='work'){
       if(p.seated){ p.x=p.deskX; p.y=p.deskY; p.vx=p.vy=0; }
       else {
@@ -6280,7 +6560,8 @@ function tick(now){
       if(p.kind==='knock'){
         // tap-tap ... pause, faster per escalation tier; each tap onset leaves a glass ripple
         p.knockHit=false;
-        if(p.mode==='idle' && !isSnoozed(p.agent)){
+        if(p.monster){ p.clawHit=false; if(p.mode==='idle') monsterClaw(p, now); }
+        else if(p.mode==='idle' && !isSnoozed(p.agent)){
           const tier=askTier(p.agent), per=[1500,950,560][tier];
           const ph=(now + (p.seed%997)) % per, u=ph/per;
           p.knockHit = u<0.09 || (u>=0.2 && u<0.29);
@@ -6291,7 +6572,7 @@ function tick(now){
             spawnGlassTap(p.x + 12*s, p.y - 21*s, tier, u>=0.2);
           }
         }
-      } else if(p.mode==='idle'){
+      } else if(p.mode==='idle' && p.kind!=='cafe'){   // café seats are fixed spots in the nook
         if(p.kind==='beach'){
           p.x=Math.max(BEACH_X+16, Math.min(SHORE_X-16, p.x));   // stay on the sand, clear of the ocean
         } else {
@@ -6459,6 +6740,25 @@ function drawSnow(t, col){
 // tonight (`lit` = the night 1..8, computed server-side), PLUS the raised central shamash
 // which is always lit. Unlit candles read clearly dark; lit ones carry a warm glowing flame.
 // A single lit flame per candle; `t` drives a gentle per-flame flicker.
+// On night `lit` we kindle `lit` candles, filling from the right arm inward (i=4,3,2,1 then
+// -1,-2,-3,-4) so night 1 is a single candle and night 8 lights them all.
+const MENORAH_ORDER=[4,3,2,1,-1,-2,-3,-4];
+function menorahPlacement(){ return { x:W-66, by:layout().kitchenTop-6, s:1.6 }; }
+// One entry per candle (i=-4..4; i=0 is the raised shamash). `cx`/`top` are pre-scale coords
+// for drawMenorah (which draws inside its own scale transform); `fx`/`fy` (flame centre) and
+// `box` (forgiving flame+wick hit box, neighbours just touch) are in canvas space.
+function menorahCandles(x, by, lit, s){
+  s = s || 1;
+  const out=[], at=(lx,ly)=>({ x:x+(lx-x)*s, y:by+(ly-by)*s });
+  for(let i=-4;i<=4;i++){
+    const isSham=(i===0), night=isSham ? 0 : MENORAH_ORDER.indexOf(i)+1;
+    const cx=x+i*6, top=by-30-(isSham?10:0);
+    const f=at(cx+0.5, top-13), a=at(cx-2.5, top-19), b=at(cx+3.5, top-6);
+    out.push({ i, isSham, night, on: isSham || night<=lit, cx, top,
+               fx:f.x, fy:f.y, box:{ x0:a.x, y0:a.y, x1:b.x, y1:b.y } });
+  }
+  return out;
+}
 function drawMenorah(x, by, lit, t, s){
   s = s || 1;                                                        // `s` scales the whole menorah up about its base (x,by)
   ctx.save();
@@ -6470,25 +6770,153 @@ function drawMenorah(x, by, lit, t, s){
   px(x-30,by-30,60,3,gold); px(x-30,by-30,60,1,goldH); px(x-30,by-27,60,1,goldD); // arm bar
   // the eight branch candles (i=-4..-1 and 1..4) + the raised shamash (i=0)
   const candC=['#d94f4f','#4f7fd9','#49a86a','#e0b23a','#b45fd0','#e07aae','#4fbfc0','#e08a3a'];
-  // on night `lit` we kindle `lit` candles. Fill from the right arm inward (i=4,3,2,1 then
-  // -1,-2,-3,-4) so night 1 is a single candle and night 8 lights them all.
-  const order=[4,3,2,1,-1,-2,-3,-4];
-  const onSet={}; for(let k=0;k<lit && k<order.length;k++) onSet[order[k]]=true;
-  for(let i=-4;i<=4;i++){
-    const cx=x+i*6, isSham=(i===0), extra=isSham?10:0, cup=by-30;
-    const on=isSham || !!onSet[i];
-    px(cx-2, cup-6-extra, 4, 7+extra, gold); px(cx-2,cup-6-extra,1,7+extra,goldH); // riser/cup
+  const now=performance.now(), glowAll=now<mnGlowUntil;
+  for(const c of menorahCandles(x, by, lit, s)){
+    const i=c.i, cx=c.cx, top=c.top, isSham=c.isSham, extra=by-30-top;
+    px(cx-2, top-6, 4, 7+extra, gold); px(cx-2,top-6,1,7+extra,goldH);             // riser/cup
     const cc=isSham?'#f2f2e0':candC[(i+4)%candC.length];                          // coloured candle
-    px(cx-2, cup-11-extra, 5, 5, cc); px(cx-2, cup-11-extra, 5, 1, shade(cc,.4)); // candle wax
-    px(cx+2, cup-10-extra, 1, 4, shade(cc,-.3));                                   // candle shadow edge
-    if(on){                                                                       // warm glowing flame
-      const fl=(Math.floor(t*0.14)+i+4)%2;
-      ctx.save(); ctx.globalAlpha=.4; px(cx-2, cup-17-extra-fl, 5, 7, '#ffcf6b'); ctx.restore(); // halo
-      px(cx-1, cup-15-extra-fl, 3, 5, '#f0a93a'); px(cx-1, cup-16-extra-fl, 3, 2, '#ffe066');
-      px(cx, cup-17-extra-fl, 1, 1, '#fff6d6');                                    // hot tip
+    px(cx-2, top-11, 5, 5, cc); px(cx-2, top-11, 5, 1, shade(cc,.4));             // candle wax
+    px(cx+2, top-10, 1, 4, shade(cc,-.3));                                         // candle shadow edge
+    if(c.on){                                                                     // warm glowing flame
+      const hot=(menorahHover===i), flare=(mnFlare[i]||0)>now;
+      const g=flare ? 2 : (hot || glowAll) ? 1 : 0;                               // grow the flame on hover / flare
+      const fl=(Math.floor(t*(hot?0.5:0.14))+i+4)%2;                              // hover flickers faster
+      ctx.save(); ctx.globalAlpha=g ? (flare ? .75 : .6) : .4;
+      px(cx-2-g, top-17-fl-g*2, 5+g*2, 7+g*2, g ? '#ffe08a' : '#ffcf6b'); ctx.restore(); // halo
+      px(cx-1, top-15-fl-g, 3, 5+g, g ? '#f7b54a' : '#f0a93a'); px(cx-1, top-16-fl-g, 3, 2, g ? '#fff09a' : '#ffe066');
+      px(cx, top-17-fl-g, 1, 1+g, '#fff6d6');                                       // hot tip
     } else {
-      px(cx-1, cup-13-extra, 3, 2, '#2a2a30');                                     // unlit wick stub
+      px(cx-1, top-13, 3, 2, '#2a2a30');                                           // unlit wick stub
     }
+  }
+  ctx.restore();
+}
+
+// ---- Hanukkah easter egg: click a candle flame for a floating wish (theme-gated) ----
+const MN_WISHES=[
+  'May your builds be green \u2728', 'A great miracle happened here', 'Light beats darkness',
+  'May your PR get approved first try', '8 nights, 0 bugs', 'Zero flaky tests tonight',
+  'Spin the dreidel, ship the feature', 'Latkes > merge conflicts', 'May your coffee never go cold',
+  'May your deploys be boring', 'May prod stay quiet tonight', 'One candle, one clean commit',
+  'Gimel! You take the whole pot', 'May CI agree with your laptop', 'May the linter find nothing',
+  'No rollbacks this season', 'Fry latkes, not servers', 'May your cache always hit',
+  'Rebase without tears', 'Sufganiyot at every standup', 'Every night a little brighter',
+  'Small light, big impact', 'Chag sameach, dev team! \u{1F54E}', 'May your logs stay calm',
+  'Ship it with a little light \u2728', 'May every review be kind',
+];
+const MN_MIRACLES=[
+  'Your one-day oil lasted 8 nights!', 'Nes gadol haya po \u2728',
+  'A little light pushes away a lot of darkness', 'The shamash lights the way for all',
+  'Miracle unlocked: 8/8 nights of uptime', 'One spark kindled every candle \u{1F54E}',
+];
+const MN_UNLIT=[
+  'not yet \u2014 wait for night {n} \u{1F56F}\uFE0F', 'patience! this one is night {n} \u{1F56F}\uFE0F',
+  'shh, saving this for night {n} \u{1F56F}\uFE0F',
+];
+const MN_MAX_SPARKS=140, MN_MAX_WISHES=5, MN_WISH_MS=3600, MN_RISE=0.028, MN_GAP=15, MN_FLARE_MS=550;
+let menorahHover=null;                        // candle `i` under the pointer (Hanukkah only)
+let mnGlowUntil=0;                            // shamash miracle: every lit flame glows until this
+const mnFlare={}, mnSparks=[], mnWishes=[], mnRecent=new Map();
+
+function hanukkahOn(){ return activeHolidays.includes('hanukkah'); }
+function pickCandle(mx,my){
+  if(!hanukkahOn()) return null;
+  const P=menorahPlacement(); let best=null, bd=1e9;
+  for(const c of menorahCandles(P.x, P.by, hanukkahNight, P.s)){
+    const b=c.box;
+    if(mx<b.x0 || mx>b.x1 || my<b.y0 || my>b.y1) continue;
+    const d=(mx-c.fx)**2+(my-c.fy)**2; if(d<bd){ bd=d; best=c; }
+  }
+  return best;
+}
+// a random line, avoiding the last few picked from the same list
+function mnLine(list){
+  const recent=mnRecent.get(list)||[], keep=Math.min(5, list.length-1);
+  let k; do{ k=Math.floor(Math.random()*list.length); }while(recent.includes(k));
+  recent.push(k); while(recent.length>keep) recent.shift(); mnRecent.set(list, recent);
+  return list[k];
+}
+// Every wish rises at the same speed, so two wishes keep a constant vertical gap. Start the new
+// one at the earliest time its gap to every live/queued wish is >= MN_GAP (it may wait a beat).
+function spawnWish(text, x, y, kind){
+  if(mnWishes.length>=MN_MAX_WISHES) return false;
+  let born=performance.now();
+  for(let pass=0, moved=true; moved && pass<12; pass++){
+    moved=false;
+    for(const w of mnWishes){
+      const lo=w.born+(w.y0-y-MN_GAP)/MN_RISE, hi=w.born+(w.y0-y+MN_GAP)/MN_RISE;
+      if(born>lo && born<hi){ born=hi; moved=true; }
+    }
+  }
+  mnWishes.push({ text, x0:x, y0:y, born, kind, ph:Math.random()*6.28,
+                  halo: kind==='miracle' ? 'gold' : kind==='unlit' ? 'blue' : (Math.random()<0.5 ? 'gold' : 'blue') });
+  return true;
+}
+function mnBurst(x, y, n, spread, big){
+  const cols=['#ffd34d','#fff2a8','#f0a93a','#5a9ae0','#9cc8ff','#ffffff'], now=performance.now();
+  for(let k=0;k<n && mnSparks.length<MN_MAX_SPARKS;k++){
+    const ang=-Math.PI/2+(Math.random()-0.5)*spread, sp=(big ? 45 : 30)+Math.random()*(big ? 80 : 60);
+    mnSparks.push({ x0:x, y0:y, vx:Math.cos(ang)*sp, vy:Math.sin(ang)*sp, born:now,
+                    die:now+(big ? 700 : 500)+Math.random()*500, col:cols[k%cols.length],
+                    sz:(Math.random()<0.4 ? 2 : 1)+(big ? 1 : 0) });
+  }
+}
+function lightWish(c){
+  const now=performance.now();
+  initAudio();
+  if(!c.on){
+    spawnWish(mnLine(MN_UNLIT).replace('{n}', c.night), c.fx, c.fy-6, 'unlit');
+    return;
+  }
+  mnFlare[c.i]=now+MN_FLARE_MS;
+  if(c.isSham){
+    const P=menorahPlacement();
+    mnGlowUntil=now+1100;
+    mnBurst(c.fx, c.fy, 36, 3.6, true);
+    for(const o of menorahCandles(P.x, P.by, hanukkahNight, P.s)) if(o.on && !o.isSham) mnBurst(o.fx, o.fy, 4, 1.6);
+    spawnWish(mnLine(MN_MIRACLES), c.fx, c.fy-8, 'miracle');
+    playCandleChime(true);
+  } else {
+    mnBurst(c.fx, c.fy, 12, 2.4);
+    spawnWish(mnLine(MN_WISHES), c.fx, c.fy-6, 'wish');
+    playCandleChime(false);
+  }
+}
+// sparks + floating wishes: drawn over the whole scene (the HTML HUD/buttons stay above the canvas)
+function drawMenorahFx(now){
+  if(!hanukkahOn()){
+    if(mnSparks.length || mnWishes.length || menorahHover!==null){ mnSparks.length=0; mnWishes.length=0; menorahHover=null; }
+    return;
+  }
+  for(let k=mnSparks.length-1;k>=0;k--){ const p=mnSparks[k];
+    if(now>=p.die){ mnSparks.splice(k,1); continue; }
+    const e=(now-p.born)/1000, a=Math.max(0, (p.die-now)/(p.die-p.born));
+    ctx.globalAlpha = a*((Math.floor(now/70)+k)%3 ? 1 : 0.5);                    // twinkle
+    px(p.x0+p.vx*e, p.y0+p.vy*e+45*e*e, p.sz, p.sz, p.col);
+  }
+  ctx.globalAlpha=1;
+  if(!mnWishes.length) return;
+  ctx.save(); ctx.textAlign='center'; ctx.textBaseline='middle';
+  for(let k=mnWishes.length-1;k>=0;k--){ const w=mnWishes[k], age=now-w.born;
+    if(age>=MN_WISH_MS){ mnWishes.splice(k,1); continue; }
+    if(age<0) continue;                                                          // queued behind another wish
+    const big=(w.kind==='miracle'), fs=big ? 9 : w.kind==='unlit' ? 6 : 7;
+    ctx.font=fs+'px "Press Start 2P", monospace';
+    const hw=ctx.measureText(w.text).width/2;
+    const x=Math.max(hw+6, Math.min(W-hw-6, w.x0)) + Math.sin(age/600+w.ph)*4;    // stay on-canvas, gentle sway
+    const y=w.y0-age*MN_RISE;
+    const a=Math.max(0, Math.min(1, age/250, (MN_WISH_MS-age)/1400));
+    const pop=age<180 ? 0.7+0.3*age/180 : 1;
+    ctx.save(); ctx.translate(x, y); ctx.scale(pop, pop); ctx.globalAlpha=a;
+    ctx.shadowColor = w.halo==='gold' ? 'rgba(255,205,90,.95)' : 'rgba(120,175,255,.95)';
+    ctx.shadowBlur=(big ? 9 : 6)*SS;
+    ctx.fillStyle = w.halo==='gold' ? 'rgba(255,220,130,.55)' : 'rgba(150,195,255,.55)';
+    ctx.fillText(w.text, 0, 0);                                                  // soft halo pass
+    ctx.shadowBlur=0; ctx.fillStyle='#241c2b';
+    for(const [ox,oy] of [[-1,0],[1,0],[0,-1],[0,1],[1,1]]) ctx.fillText(w.text, ox, oy);
+    ctx.fillStyle = big ? '#ffe680' : w.kind==='unlit' ? '#dbe7ff' : (w.halo==='gold' ? '#fff0b8' : '#e4efff');
+    ctx.fillText(w.text, 0, 0);
+    ctx.restore();
   }
   ctx.restore();
 }
@@ -6794,7 +7222,8 @@ function drawHolidayBack(t){
     } else if(h==='hanukkah'){
       drawLightString(ly,['#2f74d6','#ffffff','#5a9ae0'],t);
       drawLightString(ly-3,['#ffffff','#5a9ae0','#2f74d6'],t);
-      drawMenorah(W-66,by,hanukkahNight,t,1.6); drawDreidel(W-130,by-2); drawDreidel(W-14,by-1);
+      const mp=menorahPlacement();
+      drawMenorah(mp.x,mp.by,hanukkahNight,t,mp.s); drawDreidel(W-130,by-2); drawDreidel(W-14,by-1);
     } else if(h==='thanksgiving'){
       drawLightString(ly,['#e3b021','#e07a2f','#b85e20'],t);
       drawTurkey(52,by); drawLeafPile(W-58,by); drawLeafPile(118,by+2);
@@ -6831,8 +7260,14 @@ function render(t){
   listenHits = [];                   // rebuilt each frame as listening glyphs are drawn
   bubbleAnchors = [];                // rebuilt each frame; drawn as an overlay below
   vendSlots = [];                    // rebuilt each frame as the vending slots are drawn
+  cafeHits = [];                     // rebuilt each frame as the coffee corner is drawn
   ctx.setTransform(SS,0,0,SS,0,0);   // map logical 640x576 onto the super-sampled backing
   ctx.clearRect(0,0,W,H);
+  const shakeNow = performance.now();
+  if(shakeNow<shakeUntil){              // 👹 claw hit: a tiny screen shake (visual only, hit-tests unaffected)
+    const k=(shakeUntil-shakeNow)/140;
+    ctx.setTransform(SS,0,0,SS, Math.round((Math.random()-0.5)*3*k*SS), Math.round((Math.random()-0.5)*2*k*SS));
+  }
   drawFloor();
   drawHolidayBack(t);                 // seasonal tint + back-wall / corner decorations
   drawRooms();                        // light "work room" dividers + labels (large grids only)
@@ -6847,7 +7282,8 @@ function render(t){
   // everyone currently standing/walking (kitchen agents + workers still walking in),
   // interleaved with the ambient dog/cat so overlaps sort correctly by y (painter's).
   const drawList=[];
-  people.filter(p=> p.kind!=='work' || !p.seated).forEach(p=> drawList.push({y:p.y+(p.kind==='knock'?1000:0), p}));
+  people.filter(p=> (p.kind!=='work' || !p.seated) && !cafeHidden(p)).forEach(p=> drawList.push({y:p.y+(p.kind==='knock'?1000:0), p}));
+  drawList.push({y:CAFE.TY+2, cafeTable:true});   // just in front of the side seats
   if(amb.dog) drawList.push({y:amb.dog.y, dog:amb.dog});
   if(amb.cat) drawList.push({y:amb.cat.y, cat:amb.cat});
   if(amb.turkeys) for(const tk of amb.turkeys) drawList.push({y:tk.y, turkey:tk});
@@ -6857,11 +7293,13 @@ function render(t){
       // beach agents sit (with shades + cocktail) once settled; still walk in standing
       if(e.p.mode==='drown' && e.p.sinking) drawDrowning(e.p, e.p.sinkT||0);
       else if(e.p.kind==='beach' && e.p.mode==='idle') drawBeachSitter(e.p,t);
+      else if(e.p.kind==='cafe' && e.p.mode==='idle') drawCafeSitter(e.p,t);
+      else if(e.p.monster || (e.p.unmorphUntil && e.p.unmorphUntil>bt)) drawMonsterAny(e.p,t,bt);
       else drawStanding(e.p,t);
       ctx.restore();
       // a WAITING (kitchen) agent's open background shells float above its head, so a running
       // shell (e.g. a dev server) stays visible after the chat leaves the desk for the kitchen.
-      if(e.p.kind==='wait' && e.p.agent && e.p.agent.shells && e.p.agent.shells.length){
+      if((e.p.kind==='wait' || e.p.kind==='cafe') && e.p.agent && e.p.agent.shells && e.p.agent.shells.length){
         const sh=e.p.agent.shells, m=Math.min(sh.length,3);
         const base = Math.round(e.p.x - ((m-1)*22+17)/2);   // centre the row over the head
         ctx.save(); scaleAbout(e.p.x, e.p.y, SC);
@@ -6871,11 +7309,13 @@ function render(t){
         ctx.restore();
       }
       if(e.p.bubbleUntil>bt && !bossActive(e.p.id) && !askActive(e.p)) bubbleAnchors.push({x:e.p.x, y:e.p.y-34*SC, text:e.p.bubbleText, start:e.p.bubbleStart, until:e.p.bubbleUntil, tool:e.p.bubbleTool}); }
+    else if(e.cafeTable) drawCafeTable();
     else if(e.dog) drawDog(e.dog, t);
     else if(e.cat) drawCat(e.cat, t);
     else if(e.turkey) drawTurkeyAny(e.turkey, t);
   }
   if(tkArrows.length || tkFeathers.length || tkPops.length) drawTurkeyFx(bt);
+  drawCracks(bt);                     // 👹 scratched/cracked "glass": over the scene, under every bubble + chip
   // supervisor "boss" visits: a stern suited figure delivering a fresh user instruction.
   // The boss ESCORTS the agent -- it appears the moment the instruction lands and walks
   // ALONGSIDE the agent from the kitchen to the desk (trailing the direction of travel),
@@ -6906,7 +7346,7 @@ function render(t){
   }
   for(const p of people){
     if(p.x==null || !p.agent || !(p.agent.listening||[]).length || p.mode==='drown') continue;
-    if(!(p.kind==='work' || p.kind==='wait' || p.kind==='knock')) continue;
+    if(!(p.kind==='work' || p.kind==='wait' || p.kind==='knock' || p.kind==='cafe') || cafeHidden(p)) continue;
     drawListenGlyphs(p, bt);
   }
   // "waiting on you" markers (above every sprite + bubble so the chip is always clickable)
@@ -6915,11 +7355,17 @@ function render(t){
     if(p.x==null || !(p.kind==='wait' || p.kind==='knock') || p.mode==='drown' || !isAsking(p.agent)) continue;
     drawAskOverlay(p, bt);
   }
+  for(const p of people){                   // ☕ parked chats: helper gnomes + a quiet ❓ on the mug
+    if(p.kind!=='cafe' || p.mode!=='idle' || p.stack) continue;
+    drawCafeHelpers(p, t);
+    if(isAsking(p.agent)) drawCafeAsk(p, bt);
+  }
   // hover ring (around the drawn sprite, scaled to match the sprite's draw scale)
   if(hover){
     const hs=pscale(hover);
     ctx.strokeStyle='#ffffff'; ctx.lineWidth=2;
     if(hover.kind==='work' && hover.seated) ctx.strokeRect(hover.deskX-24*hs, hover.deskY-33*hs, 48*hs, 56*hs);
+    else if(hover.monster){ const ms=hs*MONSTER_K; ctx.strokeRect(Math.round(hover.x)-24*ms, Math.round(hover.y)-46*ms, 48*ms, 64*ms); }
     else ctx.strokeRect(Math.round(hover.x)-14*hs, Math.round(hover.y)-31*hs, 28*hs, 51*hs);
   }
   // subtle dot-matrix vignette (kept faint + crisp so text/sprites stay readable)
@@ -6953,7 +7399,7 @@ function render(t){
     const bnow=performance.now();
     for(const p of people){
       if(!(p.blissUntil && bnow<p.blissUntil)) continue;
-      if(p.x==null || p.kind==='beach' || p.mode==='drown') continue;
+      if(p.x==null || p.kind==='beach' || p.mode==='drown' || cafeHidden(p)) continue;
       const seated=(p.kind==='work' && p.seated);
       const hx=seated ? p.deskX : p.x;
       const hy=(seated ? p.deskY-30*pscale(p) : p.y-34*SC);
@@ -7026,6 +7472,7 @@ function render(t){
   ctx.globalAlpha=1;
   drawGlassTaps();
   drawHolidayWeather(t);              // seasonal snow / bats / leaves overlay (pure scenery)
+  drawMenorahFx(performance.now());   // Hanukkah candle sparks + floating wishes
 }
 
 // a polite knuckle tap on the "glass": an expanding ring, three knuckle smudges and a tiny
@@ -7048,6 +7495,228 @@ function drawGlassTaps(){
     ctx.fillStyle='#ffffff';           ctx.fillText('tap', g.x+(g.second?17:-15),   g.y-9-u*6);
   }
   ctx.textAlign='left'; ctx.restore();
+}
+
+// ---- 👹 monster mode: claws, cracks, sprite, morph ----
+// same population rebuild() turns into monsters (kitchen askers), so the set only changes on a real flip
+function monsterSetChanged(){
+  const active = hideScheduled ? agents.filter(a=>!a.scheduled) : agents;
+  let n=0;
+  for(const a of active){
+    if(a.status==='working' || !monsterDue(a)) continue;
+    if(!monsterIds.has(a.id)) return true;
+    n++;
+  }
+  return n!==monsterIds.size;
+}
+function rnd01(n){ n=Math.imul((n|0)^0x9e3779b9, 2654435761); n^=n>>>15; n=Math.imul(n, 2246822519); n^=n>>>13; return (n>>>0)/4294967296; }
+// alternating left/right swipes; each swipe onset scratches + cracks the glass and shakes the screen
+function monsterClaw(p, now){
+  const per=760, ph=(now + (p.seed%997)) % per;
+  p.clawHit = ph/per < 0.16;
+  const key=Math.floor((now + (p.seed%997))/per);
+  if(!p.clawHit || key===p.clawKey) return;
+  p.clawKey=key; p.clawSide=(key&1) ? 1 : -1;
+  const s=pscale(p)*MONSTER_K;
+  clawGlass(p, p.x + p.clawSide*15*s, p.y - 40*s, now);
+}
+function clawGlass(p, cx, cy, now){
+  let f=cracks[p.id];
+  if(!f || f.fadeStart!=null){
+    const live=Object.values(cracks).filter(c=>c.fadeStart==null).length;
+    if(live>=CRACK_FIELDS_MAX) f=null;
+    else {
+      const s=pscale(p)*MONSTER_K, ox=Math.round(p.x), oy=Math.round(p.y-30*s);
+      const x0=Math.max(0, Math.min(W-CRACK_BOX_W, ox-CRACK_BOX_W/2)), y0=Math.max(0, Math.min(H-CRACK_BOX_H, oy-CRACK_BOX_H/2));
+      f = cracks[p.id] = { ox, oy, box:{x0, y0, x1:x0+CRACK_BOX_W, y1:y0+CRACK_BOX_H}, segs:[], scratches:[], fadeStart:null };
+    }
+  }
+  if(f){
+    // grows with how long the question has been ignored past the threshold (~30 min to the cap at 1h)
+    const period=Math.max(40, monsterAfterMs()/120);
+    const target=Math.min(CRACK_SEGS_MAX, 8 + Math.floor(Math.max(0, monsterOverMs(p.agent))/period));
+    let total=0; for(const id in cracks) total+=cracks[id].segs.length;
+    for(let k=0; k<4 && f.segs.length<target && total<CRACK_SEGS_TOTAL; k++){ if(growCrack(f, now)) total++; }
+    const b=f.box;
+    f.scratches.push({ x:Math.max(b.x0+8, Math.min(b.x1-8, cx)), y:Math.max(b.y0+8, Math.min(b.y1-8, cy)), side:p.clawSide||1, t:now });
+    if(f.scratches.length>8) f.scratches.shift();
+  }
+  for(let k=0; k<3 && shards.length<SHARDS_MAX; k++)
+    shards.push({ x:cx, y:cy, vx:(Math.random()-0.5)*90, vy:-40-Math.random()*60, age:0, life:0.5+Math.random()*0.3, sz:1+(Math.random()*2|0) });
+  shakeUntil=now+140;
+  if(now-lastGrowlAt>12000) playGrowl();
+}
+function growCrack(f, now){
+  const tips=f.segs.filter(s=>s.kids<(s.depth<2 ? 2 : 1) && s.depth<7 && !s.edge);
+  let x, y, ang, depth, parent=null;
+  if(!tips.length || Math.random()<0.2){ x=f.ox; y=f.oy; ang=Math.random()*Math.PI*2; depth=0; }
+  else { parent=tips[(Math.random()*tips.length)|0]; x=parent.x1; y=parent.y1; ang=parent.ang+(Math.random()-0.5)*1.1; depth=parent.depth+1; }
+  const len=7+Math.random()*12, b=f.box;
+  const x1=Math.max(b.x0, Math.min(b.x1, x+Math.cos(ang)*len)), y1=Math.max(b.y0, Math.min(b.y1, y+Math.sin(ang)*len));
+  if(parent) parent.kids++;
+  if(Math.hypot(x1-x, y1-y)<2) return false;
+  f.segs.push({ x0:x, y0:y, x1, y1, ang, depth, kids:0, t:now, edge:(x1<=b.x0||x1>=b.x1||y1<=b.y0||y1>=b.y1) });
+  return true;
+}
+function drawCracks(now){
+  const ids=Object.keys(cracks);
+  if(ids.length){
+    ctx.save(); ctx.lineCap='round';
+    for(const id of ids){
+      const f=cracks[id];
+      let a=1;
+      if(f.fadeStart!=null){ a=1-(now-f.fadeStart)/CRACK_FADE_MS; if(a<=0){ delete cracks[id]; continue; } }
+      ctx.globalAlpha=0.22*a; ctx.fillStyle='#eaf4ff';                  // impact bruise on the glass
+      ctx.beginPath(); ctx.arc(f.ox, f.oy, 4+Math.min(6, f.segs.length/8), 0, Math.PI*2); ctx.fill();
+      for(const pass of [0,1]){                                          // dark shadow, then the bright edge
+        ctx.beginPath();
+        for(const s of f.segs){
+          const g=Math.min(1, (now-s.t)/120), o=pass ? 0 : 0.8;          // a new crack zips out in ~0.1s
+          ctx.moveTo(s.x0+o, s.y0+o); ctx.lineTo(s.x0+(s.x1-s.x0)*g+o, s.y0+(s.y1-s.y0)*g+o);
+        }
+        ctx.globalAlpha=(pass ? 0.9 : 0.5)*a; ctx.strokeStyle=pass ? '#f4f8ff' : '#141824'; ctx.lineWidth=pass ? 0.9 : 1.5;
+        ctx.stroke();
+      }
+      for(const sc of f.scratches){                                      // three parallel claw gouges
+        ctx.globalAlpha=a*Math.max(0.45, 1-(now-sc.t)/8000);
+        for(let k=-1;k<=1;k++){
+          const ox=sc.x+k*4, oy=sc.y+k*1.5;
+          ctx.strokeStyle='#141824'; ctx.lineWidth=1.6; ctx.beginPath(); ctx.moveTo(ox-5*sc.side+0.7, oy-7+0.7); ctx.lineTo(ox+5*sc.side+0.7, oy+7+0.7); ctx.stroke();
+          ctx.strokeStyle='#ffffff'; ctx.lineWidth=0.9; ctx.beginPath(); ctx.moveTo(ox-5*sc.side, oy-7); ctx.lineTo(ox+5*sc.side, oy+7); ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+  }
+  for(const s of shards){
+    ctx.globalAlpha=Math.max(0, 1-s.age/s.life);
+    px(s.x, s.y, s.sz, s.sz, (s.sz>1) ? '#dff0ff' : '#ffffff');
+  }
+  ctx.globalAlpha=1;
+}
+// sprite dispatcher (inside the caller's scaleAbout(p.x,p.y,pscale(p))): monster, glitchy morph, or calm-down shrink
+function drawMonsterAny(p, t, now){
+  const scaled=(k, fn)=>{ ctx.save(); scaleAbout(p.x, p.y, k); fn(); ctx.restore(); };
+  if(p.monster && !(p.morphUntil>now)){
+    scaled(MONSTER_K, ()=>drawMonster(p, t, now));
+    if(now-p.morphUntil<420) drawMorphPuff(p, (now-p.morphUntil)/420);
+    return;
+  }
+  if(p.monster){
+    const u=Math.max(0, Math.min(1, (now-p.morphStart)/MORPH_MS)), k=Math.floor(now/55);
+    ctx.save(); ctx.translate(Math.round((rnd01(k*13+p.seed)-0.5)*4*(1-u*0.4)), 0);
+    if(rnd01(k*7+p.seed) < u*u*1.15) scaled(1+(MONSTER_K-1)*u, ()=>drawMonster(p, t, now));
+    else if(rnd01(k*3+p.seed) > 0.12) drawStanding(p, t);                     // the odd blank frame = flicker
+    ctx.restore();
+    drawGlitchNoise(p, now, u);
+    return;
+  }
+  const u=Math.max(0, Math.min(1, (now-p.unmorphStart)/UNMORPH_MS)), k=Math.floor(now/60);
+  const base=pscale(p), from=Math.max(1, (p.calmScale||base*MONSTER_K)/base);
+  if(u<0.5 || rnd01(k*5+p.seed)>u) scaled(from+(1-from)*u, ()=>drawMonster(p, t, now));
+  else drawStanding(p, t);
+  if(u>0.55) drawMorphPuff(p, (u-0.55)/0.45);
+}
+function drawGlitchNoise(p, now, u){
+  const f=p.feat||featuresFor(p.id||'x'), cols=[f.shirt, f.hair, f.skin, '#ff2a6d', '#29e3ff', '#ffffff'];
+  const k=Math.floor(now/45), x=Math.round(p.x), y=Math.round(p.y);
+  ctx.save();
+  for(let i=0;i<12;i++){
+    const r=rnd01(k*31+i*7+p.seed);
+    ctx.globalAlpha=0.5+0.5*rnd01(k*5+i);
+    px(x-18+Math.floor(r*36), y-44+Math.floor(rnd01(k*17+i*3)*62), 2+(i%3), 2+((i>>1)%2), cols[i%cols.length]);
+  }
+  ctx.globalAlpha=0.28;                                    // chromatic tear bands
+  px(x-20, y-40+Math.floor(rnd01(k+1)*50), 40, 2, '#ff2a6d');
+  px(x-20, y-40+Math.floor(rnd01(k+2)*50), 40, 2, '#29e3ff');
+  ctx.restore();
+}
+function drawMorphPuff(p, u){
+  const x=p.x, y=p.y-14, a=Math.max(0, 1-u);
+  ctx.save();
+  for(let i=0;i<8;i++){
+    const ang=i/8*Math.PI*2 + p.seed%7, r=6+u*22;
+    ctx.globalAlpha=a*0.75; ctx.fillStyle=i&1 ? '#e6e3ee' : '#c9c4d6';
+    ctx.beginPath(); ctx.arc(x+Math.cos(ang)*r, y+Math.sin(ang)*r*0.8, 3+u*4, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+}
+// a chunky pixel monster in the agent's own colors: shirt = hide, pants = legs, hair = tuft + horn tint,
+// plus its glasses / cap / antenna -- so you can still tell who it is. Anchor = feet line like drawStanding.
+function drawMonster(p, t, now){
+  const f=p.feat||featuresFor(p.id||'x');
+  const walking=(Math.abs(p.vx)+Math.abs(p.vy))>0.05, step=walking ? (Math.floor(t*0.12)&1) : 0;
+  const hit=!!p.clawHit, side=p.clawSide||1;
+  const x=Math.round(p.x + (hit ? side : 0)), y=Math.round(p.y - (walking && step ? 2 : 0));
+  const hide=shade(f.shirt,-.06), lt=shade(f.shirt,.28), dk=shade(f.shirt,-.34), belly=shade(f.shirt,.45);
+  const horn=shade(f.hair,.45), claw='#f4ecd8', ink='#1a0c10';
+  ctx.fillStyle='rgba(0,0,0,.26)'; ctx.beginPath(); ctx.ellipse(x, y+17, 18, 4, 0, 0, Math.PI*2); ctx.fill();
+  ro(x+11, y+2, 9, 4, hide); ro(x+17, y-4, 4, 7, hide); ro(x+19, y-9, 3, 6, hide);           // tail
+  px(x+19, y-13, 3, 4, horn); px(x+20, y-15, 1, 2, horn);
+  const l1=10-(walking && step ? 2 : 0), l2=10-(walking && !step ? 2 : 0);
+  ro(x-11, y+4, 8, l1, f.pants); ro(x+3, y+4, 8, l2, f.pants);                                  // legs
+  px(x-12, y+4+l1, 10, 3, dk); px(x+2, y+4+l2, 10, 3, dk);                                       // feet
+  for(let i=0;i<3;i++){ px(x-12+i*4, y+7+l1, 2, 2, claw); px(x+2+i*4, y+7+l2, 2, 2, claw); }
+  ro(x-14, y-16, 28, 21, hide); px(x-14, y-16, 28, 2, lt); px(x+10, y-15, 4, 19, dk);            // torso
+  ro(x-8, y-11, 16, 13, belly);
+  px(x-6, y-7, 12, 1, shade(belly,-.18)); px(x-6, y-3, 12, 1, shade(belly,-.18));
+  const arm=(sx, up)=>{                                                                          // raised claw
+    const top=up ? y-36 : y-27;
+    ro(sx, top, 7, (y-8)-top, hide); px(sx, top, 7, 2, lt);
+    ro(sx-1, top-5, 9, 6, dk);
+    px(sx-1, top-9, 2, 4, claw); px(sx+3, top-10, 2, 5, claw); px(sx+7, top-9, 2, 4, claw);
+  };
+  arm(x-22, hit && side<0); arm(x+15, hit && side>0);
+  ro(x-12, y-33, 24, 18, hide); px(x-12, y-33, 24, 2, lt); px(x+9, y-32, 3, 16, dk);           // head
+  px(x-12, y-37, 4, 4, horn); px(x-14, y-41, 3, 4, horn); px(x-15, y-44, 2, 3, shade(horn,.3));  // horns
+  px(x+8, y-37, 4, 4, horn);  px(x+11, y-41, 3, 4, horn); px(x+13, y-44, 2, 3, shade(horn,.3));
+  if(f.acc===2 || f.acc===4){ ro(x-6, y-37, 12, 4, f.accCol); }                                // cap / beanie
+  else px(x-5, y-35, 10, 3, f.hair);                                                             // hair tuft
+  if(f.acc===5){ px(x, y-43, 1, 6, '#33343e'); px(x-1, y-45, 3, 2, f.accCol); }                 // antenna
+  px(x-9, y-30, 3, 2, ink); px(x-6, y-29, 3, 2, ink); px(x+6, y-30, 3, 2, ink); px(x+3, y-29, 3, 2, ink);   // angry brows
+  const glow=0.5+0.5*Math.sin(now*0.012 + p.seed);
+  ctx.save(); ctx.globalAlpha=0.28+0.25*glow;
+  px(x-10, y-28, 8, 6, '#ff3b3b'); px(x+2, y-28, 8, 6, '#ff3b3b'); ctx.restore();
+  px(x-8, y-27, 4, 3, '#ff1f1f'); px(x+4, y-27, 4, 3, '#ff1f1f');                                // glowing eyes
+  px(x-7, y-27, 1, 1, '#fff6b0'); px(x+5, y-27, 1, 1, '#fff6b0');
+  if(f.acc===1){ ctx.save(); ctx.strokeStyle='#22232a'; ctx.lineWidth=1;                         // glasses
+    ctx.strokeRect(x-9.5, y-28.5, 6, 5); ctx.strokeRect(x+3.5, y-28.5, 6, 5); px(x-3, y-27, 6, 1, '#22232a'); ctx.restore(); }
+  const mh=hit ? 6 : 4;                                                                          // jagged mouth
+  ro(x-8, y-23, 16, mh, '#2a0a12');
+  for(let i=0;i<4;i++) px(x-7+i*4, y-23, 2, 2, '#ffffff');
+  for(let i=0;i<3;i++) px(x-5+i*4, y-23+mh-2, 2, 2, '#ffffff');
+  if(hit) px(x-3, y-23+mh-2, 6, 1, '#d0405a');
+}
+// above the monster: session-title tag, the question title, the RAAWR bubble; the chip sits on its chest
+function drawMonsterOverlay(p, now){
+  const a=p.agent, s=pscale(p)*MONSTER_K, top=p.y-46*s;
+  if(!(p.morphUntil>now)){
+    const jit=p.clawHit ? (p.clawSide||1) : 0;
+    ctx.save(); ctx.font='6px "Press Start 2P", monospace'; ctx.textAlign='center';
+    const L1='RAAWR!', L2='ANSWER ME!', bw=Math.ceil(ctx.measureText(L2).width)+10, bh=19;
+    const cx=Math.max(bw/2+2, Math.min(W-bw/2-2, Math.round(p.x)))+jit, by=Math.round(top-6-bh);
+    const bx=Math.round(cx-bw/2);
+    px(bx-1, by-1, bw+2, bh+2, '#8a0f1f'); px(bx, by, bw, bh, '#fff4f0');
+    for(const [sx,sy] of [[bx-3,by-3],[bx+bw+1,by-3],[bx-3,by+bh+1],[bx+bw+1,by+bh+1],[bx+bw/2-1,by-4]]) px(sx, sy, 2, 2, '#8a0f1f');   // spiky corners
+    px(cx-3, by+bh+1, 6, 2, '#8a0f1f'); px(cx-2, by+bh+3, 4, 2, '#8a0f1f'); px(cx-1, by+bh+5, 2, 2, '#8a0f1f');                   // tail
+    ctx.fillStyle='#b3121f'; ctx.fillText(L1, cx, by+8); ctx.fillText(L2, cx, by+16);
+    const lines=[], ttl=String(a.title||'').replace(/\s+/g,' ').trim();
+    let q=String(a.question_preview||'').replace(/\s+/g,' ').trim();
+    const ci=q.indexOf(':'); if(ci>0 && ci<40) q=q.slice(0,ci);
+    if(q && q!==ttl) lines.push(['\u2753 '+q, 'rgba(120,20,30,.85)']);
+    if(ttl) lines.push([ttl, 'rgba(28,30,36,.82)']);
+    ctx.font='4px "Press Start 2P", monospace';
+    let ly=by-6;
+    for(const [txt0, bg] of lines){
+      const txt=txt0.length>26 ? txt0.slice(0,25)+'\u2026' : txt0, w=Math.ceil(ctx.measureText(txt).width)+6;
+      const tx=Math.max(w/2+2, Math.min(W-w/2-2, Math.round(p.x)));
+      ctx.fillStyle=bg; ctx.fillRect(Math.round(tx-w/2), ly-8, w, 8);
+      ctx.fillStyle='#f4f5f7'; ctx.fillText(txt, tx, ly-2);
+      ly-=10;
+    }
+    ctx.restore();
+  }
+  drawSnoozeChip(Math.round(p.x)-21, Math.round(p.y-6*s), a.id);
 }
 
 const EMOJI_FONT = '"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
@@ -7092,6 +7761,7 @@ function drawAskOverlay(p, now){
     ctx.fillText('\u{1F60C}', p.x+11*s, headY+2); ctx.restore();
     return;
   }
+  if(p.monster){ drawMonsterOverlay(p, now); return; }
   const tier=askTier(a);
   const freq=[0.003,0.006,0.011][tier], amp=[2,3,4.5][tier];
   const bob=Math.abs(Math.sin(now*freq + p.seed))*amp;
@@ -7172,15 +7842,16 @@ function listenBounds(p){
 // fits, wrap into tiers on the roomier side, then slide inside the bounds (canvas edge wins)
 function listenLayout(p, n){
   const s=pscale(p), seated=p.kind==='work' && p.seated;
-  const hx=seated ? p.deskX : p.x, y=(seated ? p.deskY : p.y)-23*s, b=listenBounds(p);
-  const span=(LISTEN_OFF+(n-1)*LISTEN_PITCH+LISTEN_HALF)*s;
+  const off=p.monster ? 35 : LISTEN_OFF;                       // a monster's raised claws are wide: sit outside them
+  const hx=seated ? p.deskX : p.x, y=(seated ? p.deskY : p.y)-(p.monster ? 34*MONSTER_K : 23)*s, b=listenBounds(p);
+  const span=(off+(n-1)*LISTEN_PITCH+LISTEN_HALF)*s;
   const roomL=hx-b.lo, roomR=b.hi-hx;
   const dir = span<=roomL ? -1 : span<=roomR ? 1 : (roomR>roomL ? 1 : -1);
   // too wide for either side: stack into tiers (upward) of as many tiles as the room allows
   const room=(dir<0 ? roomL : roomR)/s;
-  const per = span/s<=room ? n : Math.max(1, Math.floor((room-LISTEN_OFF-LISTEN_HALF)/LISTEN_PITCH)+1);
+  const per = span/s<=room ? n : Math.max(1, Math.floor((room-off-LISTEN_HALF)/LISTEN_PITCH)+1);
   let xs=[], ys=[];
-  for(let i=0;i<n;i++){ xs.push(hx+dir*(LISTEN_OFF+(i%per)*LISTEN_PITCH)*s); ys.push(y-Math.floor(i/per)*LISTEN_PITCH*s); }
+  for(let i=0;i<n;i++){ xs.push(hx+dir*(off+(i%per)*LISTEN_PITCH)*s); ys.push(y-Math.floor(i/per)*LISTEN_PITCH*s); }
   const fit=(lo,hi)=>{ const mn=Math.min(...xs)-LISTEN_HALF*s, mx=Math.max(...xs)+LISTEN_HALF*s;
     const d = mn<lo ? lo-mn : mx>hi ? hi-mx : 0; if(d) xs=xs.map(x=>x+d); };
   fit(b.lo, b.hi); fit(LISTEN_EDGE, W-LISTEN_EDGE);
@@ -7599,7 +8270,7 @@ function refreshTurkeyCursor(){
   turkeyCursorOn=false; onCanvasHover(turkeyMouse);
 }
 function applyTurkeyHover(){
-  turkeyCursorOn=true; hover=null; cv.style.cursor=BOW_CURSOR; nametag.style.display='none';
+  turkeyCursorOn=true; hover=null; menorahHover=null; cv.style.cursor=BOW_CURSOR; nametag.style.display='none';
 }
 function shootTurkey(tk, x0, y0){
   if(tkArrows.length>=TK_MAX_ARROWS) return;
@@ -7952,6 +8623,7 @@ function toCanvas(ev){
 function pick(mx,my){
   let best=null,bd=1e9;
   for(const p of people){
+    if(cafeHidden(p)) continue;               // in the "+N" mug stack: listed via the stack instead
     const seatedWorker = p.kind==='work' && p.seated;
     // hit-test against where the sprite is actually drawn
     const sx = seatedWorker ? p.deskX : p.x;
@@ -7962,8 +8634,10 @@ function pick(mx,my){
     // a worker once the office has grown) so hover/click line up with the drawn pods.
     const s=pscale(p);
     if(seatedWorker) hit = (Math.abs(dx)<24*s && my>sy-32*s && my<sy+22*s);
+    else if(p.monster){ const ms=s*MONSTER_K; hit = (Math.abs(dx)<22*ms && my>sy-44*ms && my<sy+18*ms); }
     else             hit = (Math.abs(dx)<15*s && my>sy-32*s && my<sy+18*s); // standing
-    if(hit){ const cy=sy-12*s, d=dx*dx+(my-cy)*(my-cy); if(d<bd){bd=d;best=p;} }
+    if(hit){ const cy=sy-12*s, d=dx*dx+(my-cy)*(my-cy)-(p.monster ? 1e6 : 0);   // a monster is drawn on top: it wins
+      if(d<bd){bd=d;best=p;} }
   }
   return best;
 }
@@ -8016,6 +8690,7 @@ cv.addEventListener('mousemove', e=>{
   onCanvasHover(m);
 });
 function onCanvasHover(m){
+  menorahHover=null; let candle=null;
   // a pettable pet under the cursor?
   const pet=pickPet(m.x,m.y);
   if(pet){ hover=null; cv.style.cursor='pointer';
@@ -8103,11 +8778,15 @@ function onCanvasHover(m){
     nametag.style.display='block'; placeNametag(m);
     return;
   }
+  // the "+N" mug stack on the café table (sits over the back seat's sitter, so it wins)
+  const st=pickCafe(m.x,m.y,'stack');
+  if(st){ hover=null; cv.style.cursor='pointer';
+    nametag.innerHTML=cafeStackHTML(st); nametag.style.display='block'; placeNametag(m); return; }
   hover=pick(m.x,m.y);
   if(hover){
     cv.style.cursor='pointer';
     const a=hover.agent;
-    const where = a.status==='working' ? 'at a desk' : 'in the kitchen';
+    const where = hover.kind==='cafe' ? 'parked for later \u2615' : (a.status==='working' ? 'at a desk' : 'in the kitchen');
     const meta = [a.project, a.last_activity_rel? ('active '+a.last_activity_rel):null,
                   (a.message_count!=null? a.message_count+' msgs':null),
                   (a.subs>0? (a.subs+' subagent'+(a.subs>1?'s':'')):null),
@@ -8123,7 +8802,7 @@ function onCanvasHover(m){
         '<span class="nt-badge '+a.status+'">'+esc(a.status)+'</span>'+
         srcBadgeHTML(a.source)+
         (a.scheduled?'<span class="nt-badge scheduled">scheduled</span>':'')+'</div>'+
-      '<div class="nt-meta">'+esc(meta)+'  ·  '+(hover.kind==='knock' ? 'knocking on your screen' : where)+'</div>'+
+      '<div class="nt-meta">'+esc(meta)+'  ·  '+(hover.monster ? 'clawing at your screen \u{1F479}' : hover.kind==='knock' ? 'knocking on your screen' : where)+'</div>'+
       (isAsking(a) ? ('<div class="nt-label">&#10067; Waiting on you'+(isSnoozed(a)?' (snoozed)':'')+'</div><div class="nt-text">'+esc(a.question_preview||'a question')+'</div>') : '')+
       ((a.listening||[]).length ? ('<div class="nt-label">Listening</div><div class="nt-text">'+
         a.listening.map(e=>esc((LISTEN_NAME[e.kind]||e.kind)+': '+e.label+(e.detail?' ('+e.detail+')':''))).join('<br>')+'</div>') : '')+
@@ -8135,13 +8814,20 @@ function onCanvasHover(m){
       (hasSplit ? '' : ('<div class="nt-label">Latest activity</div><div class="nt-text">'+esc(a.latest||a.preview||a.title||'')+'</div>'))+
       '<div class="nt-hint">click to open full session</div>';
     nametag.style.display='block'; placeNametag(m);
+  } else if((candle=pickCandle(m.x,m.y))){    // Hanukkah: a menorah candle (lit ones flicker brighter)
+    hover=null; menorahHover=candle.i; cv.style.cursor='pointer'; nametag.style.display='none';
+  } else if(pickCafe(m.x,m.y)){               // café table / sign / chairs -> list who's parked
+    hover=null; cv.style.cursor='pointer';
+    const n=people.filter(p=>p.kind==='cafe').length;
+    nametag.innerHTML='<div class="nt-hint">\u2615 coffee later'+(n ? ' ('+n+')' : '')+' \u2014 click to see who\u2019s parked here</div>';
+    nametag.style.display='block'; placeNametag(m);
   } else if(inKitchenZone(m.x,m.y)){          // empty kitchen floor -> hint you can list the waiters
     hover=null; cv.style.cursor='pointer';
     nametag.innerHTML='<div class="nt-hint">click to see who\u2019s in the kitchen</div>';
     nametag.style.display='block'; placeNametag(m);
   } else { nametag.style.display='none'; cv.style.cursor='default'; }
 }
-cv.addEventListener('mouseleave',()=>{hover=null;nametag.style.display='none';
+cv.addEventListener('mouseleave',()=>{hover=null;menorahHover=null;nametag.style.display='none';
   turkeyMouse=null; if(turkeyCursorOn){ turkeyCursorOn=false; cv.style.cursor='default'; } });
 function inHit(h,mx,my){ return h && mx>=h.x0 && mx<=h.x1 && my>=h.y0 && my<=h.y1; }
 cv.addEventListener('click', e=>{
@@ -8158,8 +8844,12 @@ cv.addEventListener('click', e=>{
   if(chip){ const a=agents.find(x=>x.id===chip.id); if(a) setSnooze(a, true); return; }
   const lc=pickListen(m.x,m.y);               // a listening glyph -> its agent's detail
   if(lc){ openDetail(lc.p.agent.id); return; }
+  if(pickCafe(m.x,m.y,'stack')){ openCafe(); return; }   // the "+N" mug stack -> the café list
   const p=pick(m.x,m.y);
   if(p){ openDetail(p.agent.id); return; }    // an individual sprite -> its detail overlay
+  const cd=pickCandle(m.x,m.y);               // Hanukkah: a candle flame -> a floating wish
+  if(cd){ lightWish(cd); return; }
+  if(pickCafe(m.x,m.y)){ openCafe(); return; }           // café table / sign / chairs -> the café list
   // the kitchen BACKGROUND (not a sprite/prop/drink/button) -> list who's waiting there
   if(inKitchenZone(m.x,m.y)) openKitchen();
 });
@@ -8168,6 +8858,18 @@ cv.addEventListener('click', e=>{
 function inKitchenZone(mx,my){
   const L=layout();
   return my>=L.kitchenTop && my<=H && mx>=0 && mx<=BEACH_X;
+}
+// ☕ coffee corner pieces under the pointer (table / sign / chairs / mug stack); `kind` narrows it
+function pickCafe(mx,my,kind){
+  for(let i=cafeHits.length-1;i>=0;i--){ const h=cafeHits[i];
+    if((!kind || h.kind===kind) && mx>=h.x0 && mx<=h.x1 && my>=h.y0 && my<=h.y1) return h; }
+  return null;
+}
+function cafeStackHTML(h){
+  const L=(h.ids||[]).map(id=>agents.find(a=>a.id===id)).filter(Boolean), more=L.length-8;
+  return '<div class="nt-name">+'+L.length+' more parked<span class="nt-badge waiting">later</span></div>'+
+    '<div class="nt-text">'+L.slice(0,8).map(a=>(isAsking(a)?'\u2753 ':'')+esc(shortText(a.title||nameFor(a.id), 48))).join('<br>')+'</div>'+
+    '<div class="nt-hint">'+(more>0 ? '\u2026and '+more+' more \u00b7 ' : '')+'no free seat \u2014 click to list everyone</div>';
 }
 
 function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
@@ -8210,6 +8912,7 @@ async function openDetail(id){
     listening:liveA.listening||d.listening||[] });
   currentDetail=d;
   updateFinishBtn(d.id);
+  updateLaterBtn(d.id);
   updateSnoozeBtn(d);
   // the header is the REAL Cursor session title (falls back to the whimsical name only
   // when a session has no resolvable name yet); the whimsical character name still shows
@@ -8297,31 +9000,75 @@ document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ closeDetail(); cl
 const koverlay=document.getElementById('koverlay');
 // graceful one-line truncation for the last-message preview
 function ktrunc(s,n){ s=(s||'').replace(/\s+/g,' ').trim(); return s.length>n ? s.slice(0,n-1).trimEnd()+'\u2026' : s; }
+// The same panel doubles as the ☕ "Coffee later" list (kMode 'cafe'); each row carries one
+// action button (☕ park / ↩ back to the kitchen) that never opens the detail card.
+let kMode='kitchen';
+function kRowsHTML(list, act){
+  return list.map(p=>{
+    const a=p.agent;
+    const title=a.title||nameFor(a.id)||'(untitled session)';
+    const msg=(isAsking(a) && a.question_preview) || a.last_message||a.latest||a.preview||'';   // same field the hover card / detail use
+    const msgHtml=msg ? '<div class="k-msg">'+esc(ktrunc(msg,160))+'</div>'
+                      : '<div class="k-msg" style="opacity:.6">(no message yet)</div>';
+    const mark=isAsking(a) ? '<span class="k-ask'+(isSnoozed(a)?' snz':'')+'" title="'+(isSnoozed(a)?'asking (snoozed)':'waiting on you')+'">&#10067;</span>' : '';
+    const btn = act==='park' ? '<button class="k-act" data-act="park" title="park for later at the coffee corner">&#9749;</button>'
+                             : '<button class="k-act" data-act="unpark" title="back to the kitchen">&#8617;</button>';
+    return '<div class="krow" data-id="'+esc(a.id)+'"><div class="k-main"><div class="k-ttl">'+mark+esc(title)+'</div>'+msgHtml+'</div>'+btn+'</div>';
+  }).join('');
+}
+function wireKRows(kb){
+  kb.querySelectorAll('.krow').forEach(el=>{
+    el.addEventListener('click',()=>{ const id=el.getAttribute('data-id'); closeKitchen(); openDetail(id); });
+  });
+  kb.querySelectorAll('.k-act').forEach(b=>{
+    b.addEventListener('click',e=>{
+      e.stopPropagation();
+      const id=b.closest('.krow').getAttribute('data-id'), park=b.getAttribute('data-act')==='park';
+      if(setParked([id], park)) toast(park ? '\u2615 '+nameFor(id)+' parked for later' : nameFor(id)+' is back in the kitchen');
+      if(currentDetail){ updateLaterBtn(currentDetail.id); updateFinishBtn(currentDetail.id); }
+      (kMode==='cafe' ? openCafe : openKitchen)();
+    });
+  });
+}
 function openKitchen(){
+  kMode='kitchen';
   // knockers left the kitchen for the glass but are still waiting on you -> listed first
   const waiters=people.filter(p=>p.kind==='wait' || p.kind==='knock')
     .sort((p,q)=>(isAsking(q.agent)&&!isSnoozed(q.agent)?2:isAsking(q.agent)?1:0)-(isAsking(p.agent)&&!isSnoozed(p.agent)?2:isAsking(p.agent)?1:0));
   document.getElementById('k-title').textContent='In the kitchen ('+waiters.length+')';
+  document.getElementById('k-all').style.display = waiters.length ? '' : 'none';
   const kb=document.getElementById('kbody');
   if(!waiters.length){
     kb.innerHTML='<div class="k-empty">The kitchen is empty.<br>Nobody is waiting on you right now.</div>';
   } else {
-    kb.innerHTML=waiters.map(p=>{
-      const a=p.agent;
-      const title=a.title||nameFor(a.id)||'(untitled session)';
-      const msg=(isAsking(a) && a.question_preview) || a.last_message||a.latest||a.preview||'';   // same field the hover card / detail use
-      const msgHtml=msg ? '<div class="k-msg">'+esc(ktrunc(msg,160))+'</div>'
-                        : '<div class="k-msg" style="opacity:.6">(no message yet)</div>';
-      const mark=isAsking(a) ? '<span class="k-ask'+(isSnoozed(a)?' snz':'')+'" title="'+(isSnoozed(a)?'asking (snoozed)':'waiting on you')+'">&#10067;</span>' : '';
-      return '<div class="krow" data-id="'+esc(a.id)+'"><div class="k-ttl">'+mark+esc(title)+'</div>'+msgHtml+'</div>';
-    }).join('');
-    kb.querySelectorAll('.krow').forEach(el=>{
-      el.addEventListener('click',()=>{ const id=el.getAttribute('data-id'); closeKitchen(); openDetail(id); });
-    });
+    kb.innerHTML=kRowsHTML(waiters, 'park');
+    wireKRows(kb);
   }
   kb.scrollTop=0;
   koverlay.style.display='flex';
 }
+function openCafe(){
+  kMode='cafe';
+  const parked=people.filter(p=>p.kind==='cafe').sort((p,q)=>(laterInfo[p.id]||0)-(laterInfo[q.id]||0));
+  document.getElementById('k-title').textContent='Coffee later ('+parked.length+')';
+  document.getElementById('k-all').style.display='none';
+  const kb=document.getElementById('kbody');
+  if(!parked.length){
+    kb.innerHTML='<div class="k-empty">The coffee corner is empty.<br>Park a chat with &#9749; LATER to come back to it later.</div>';
+  } else {
+    kb.innerHTML=kRowsHTML(parked, 'unpark');
+    wireKRows(kb);
+  }
+  kb.scrollTop=0;
+  koverlay.style.display='flex';
+}
+document.getElementById('k-all').addEventListener('click',()=>{
+  const ids=people.filter(p=>p.kind==='wait' || p.kind==='knock').map(p=>p.id);
+  const n=setParked(ids, true);
+  toast(n ? '\u2615 '+n+' parked for later' : 'the kitchen is empty');
+  if(currentDetail) updateLaterBtn(currentDetail.id);
+  openKitchen();
+});
 function closeKitchen(){ koverlay.style.display='none'; }
 document.getElementById('k-x').addEventListener('click',closeKitchen);
 koverlay.addEventListener('click',e=>{ if(e.target===koverlay) closeKitchen(); });
@@ -8349,8 +9096,22 @@ document.getElementById('d-finish').addEventListener('click',()=>{
   if(!currentDetail) return;
   const id=currentDetail.id;
   if(finishedIds.has(id)){ finishedIds.delete(id); toast('back to work'); }
-  else { finishedIds.add(id); toast('off to the beach 🏖️'); }
-  saveFinished(); updateFinishBtn(id); rebuild();
+  else { finishedIds.add(id); toast('off to the beach 🏖️');
+    if(isParked(id)){ delete laterInfo[id]; saveLater(); } }       // the beach wins over parking
+  saveFinished(); updateFinishBtn(id); updateLaterBtn(id); rebuild();
+});
+// ☕ park / un-park from the detail card. Hidden for a WORKING chat (it would bounce straight back).
+function updateLaterBtn(id){
+  const b=document.getElementById('d-later'), on=isParked(id);
+  const live=agents.find(a=>a.id===id) || currentDetail;
+  b.style.display = (on || (live && live.status!=='working')) ? '' : 'none';
+  b.innerHTML = on ? '&#8617;&#65039; BACK TO KITCHEN' : '&#9749; LATER';
+}
+document.getElementById('d-later').addEventListener('click',()=>{
+  if(!currentDetail) return;
+  const id=currentDetail.id, park=!isParked(id);
+  if(setParked([id], park)) toast(park ? '\u2615 parked for later' : 'back to the kitchen');
+  updateLaterBtn(id); updateFinishBtn(id);
 });
 document.getElementById('d-open').addEventListener('click',()=>{
   if(!currentDetail) return;
@@ -8437,7 +9198,7 @@ document.getElementById('whip').addEventListener('click',()=>{
 // filter), not already on the beach, and not seated/working.
 document.getElementById('sweep-kitchen').addEventListener('click',()=>{
   const active = hideScheduled ? agents.filter(a=>!a.scheduled) : agents;
-  const kitchen = active.filter(a=>!finishedIds.has(a.id) && a.status!=='working');
+  const kitchen = active.filter(a=>!finishedIds.has(a.id) && a.status!=='working' && !isParked(a.id));
   if(!kitchen.length){ toast('kitchen is empty'); return; }
   kitchen.forEach(a=>finishedIds.add(a.id));
   saveFinished();
@@ -8497,6 +9258,11 @@ async function refresh(){
     if(_undrowned) saveDrowned();
     pruneSnoozed(agents);
     seedDemoSnoozes(agents);
+    pruneLater();
+    const backFromCafe=autoUnpark(agents);           // a new turn since parking -> back to the flow
+    if(backFromCafe.length===1) toast('\u2615 '+nameFor(backFromCafe[0])+' is back from coffee');
+    else if(backFromCafe.length>1) toast('\u2615 '+backFromCafe.length+' are back from coffee');
+    if(currentDetail && backFromCafe.indexOf(currentDetail.id)>=0) updateLaterBtn(currentDetail.id);
     rebuild();
     detectMessages(agents);
     detectInstructions(agents);
@@ -8537,6 +9303,21 @@ function playFinishChime(){
     g.gain.exponentialRampToValueAtTime(0.0001, s+0.33);  // gentle decay
     o.connect(g).connect(audioCtx.destination);
     o.start(s); o.stop(s+0.35);
+  });
+}
+// Hanukkah candle: one soft bell for a wish, a rising three-note shimmer for the shamash miracle
+function playCandleChime(big){
+  if(!soundOn || !audioCtx) return;
+  const t0=audioCtx.currentTime;
+  const notes = big ? [[1318.5,0],[1568,0.09],[2093,0.18]] : [[1568,0]];
+  notes.forEach(([freq,dt])=>{
+    const o=audioCtx.createOscillator(), g=audioCtx.createGain(), s=t0+dt;
+    o.type='sine'; o.frequency.value=freq;
+    g.gain.setValueAtTime(0.0001, s);
+    g.gain.exponentialRampToValueAtTime(0.045, s+0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, s+0.5);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(s); o.stop(s+0.52);
   });
 }
 // a low rumbly purr (triangle tone with a fast tremolo LFO) when you pet the cat
@@ -8580,6 +9361,20 @@ function playThunk(){
   g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.08, t0+0.005);
   g.gain.exponentialRampToValueAtTime(0.0001, t0+0.12);
   o.connect(g).connect(audioCtx.destination); o.start(t0); o.stop(t0+0.13);
+}
+// 👹 a low, rumbling growl (falling sawtooth through a low-pass, with a throaty tremolo)
+function playGrowl(){
+  lastGrowlAt=performance.now();
+  try{ if(!soundOn || !audioCtx) return; }catch(e){ return; }   // rebuild() can run before the audio globals exist
+  const t0=audioCtx.currentTime, o=audioCtx.createOscillator(), g=audioCtx.createGain();
+  const lp=audioCtx.createBiquadFilter(), lfo=audioCtx.createOscillator(), lg=audioCtx.createGain();
+  o.type='sawtooth'; o.frequency.setValueAtTime(92, t0); o.frequency.exponentialRampToValueAtTime(46, t0+0.75);
+  lp.type='lowpass'; lp.frequency.value=340;
+  lfo.type='sine'; lfo.frequency.value=17; lg.gain.value=0.03; lfo.connect(lg).connect(g.gain);
+  g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.07, t0+0.06);
+  g.gain.setValueAtTime(0.07, t0+0.45); g.gain.exponentialRampToValueAtTime(0.0001, t0+0.8);
+  o.connect(lp).connect(g).connect(audioCtx.destination);
+  o.start(t0); lfo.start(t0); o.stop(t0+0.82); lfo.stop(t0+0.82);
 }
 const soundBtn=document.getElementById('sound');
 function updateSoundBtn(){ soundBtn.innerHTML=(soundOn?'&#9834; ON':'&#9834; OFF'); soundBtn.classList.toggle('off', !soundOn); }
