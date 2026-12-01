@@ -40,6 +40,8 @@ Useful flags:
     python3 cursor_office.py --demo            # add fake workers so the office is lively
     python3 cursor_office.py --demo-working 12 # TEST HOOK: N synthetic WORKING agents
                                                #   (implies --demo) -- verifies desk scaling
+    python3 cursor_office.py --demo-lookout 5  # TEST HOOK: N extra listening-only agents
+                                               #   (implies --demo) -- verifies lookout overflow
     python3 cursor_office.py --holiday halloween   # force a holiday theme (demo/verify):
                                                #   halloween|christmas|hanukkah|thanksgiving|newyear|none
     python3 cursor_office.py --date 2026-12-24 # pretend it's this date when auto-theming
@@ -1049,6 +1051,8 @@ WORKFLOW_FRESH_SECONDS = 300
 # TEST HOOK: when > 0, the office is populated with exactly this many synthetic WORKING
 # agents (implies --demo) so the dynamic desk scaling can be verified. Set by --demo-working.
 DEMO_WORKING = 0
+# TEST HOOK: extra idle listening-only demo agents (lookout overflow). Set by --demo-lookout.
+DEMO_LOOKOUT = 0
 
 # ------------------------------------------------------------------------------------
 # Holiday calendar -- the LIVE office auto-themes around holidays.
@@ -3249,10 +3253,34 @@ def _demo_working_agents(n, now):
     return out
 
 
+def _demo_lookout_agents(n, now):
+    """TEST HOOK (--demo-lookout N): N extra idle agents that only listen, so the lookout
+    window's '+N' overflow can be verified at any headcount."""
+    out = []
+    for i, a in enumerate(_demo_working_agents(n, now)):
+        uuid = "demo-look-%04d-%04x" % (i, (i * 2654435761) & 0xffff)
+        kind = "slack" if i % 2 else "github"
+        a.update({
+            "id": uuid, "name": _name_for(uuid), "variant": _variant_for(uuid),
+            "project": "demo-lookout", "status": "waiting", "self_active": False,
+            "latest": "Subscribed -- I'll pick it up as soon as something arrives.",
+            "latest_kind": "assistant", "mtime": now - 600 - 60 * i, "last_activity_rel": _rel_time(600 + 60 * i),
+            "listening": [{"kind": kind, "sub": "thread" if kind == "slack" else "pr",
+                           "label": ("thread in #release-%d" % (i + 1)) if kind == "slack" else ("PR #%d acme/demo" % (900 + i)),
+                           "detail": "Sam Lee" if kind == "slack" else "", "url": "",
+                           "expires_at": now + 86400, "last_event_at": None}],
+        })
+        a["last_message"] = a["latest"]
+        _apply_ask(a, None, None)
+        out.append(a)
+    return out
+
+
 def demo_agents():
     now = time.time()
+    extra = _demo_lookout_agents(DEMO_LOOKOUT, now) if DEMO_LOOKOUT > 0 else []
     if DEMO_WORKING > 0:
-        return _demo_working_agents(DEMO_WORKING, now)
+        return _demo_working_agents(DEMO_WORKING, now) + extra
     # working agents / their live helpers occasionally "say" a new thing; each gets its own
     # slow, staggered clock so the office shows the odd bubble popping -- not a wall of them.
     def _blip(off, period=15):
@@ -3313,6 +3341,8 @@ def demo_agents():
         ("demo-jjjj-0010", "working", "Plan the auth token migration", 30, "claude", False, [], []),
         ("demo-kkkk-0011", "waiting", "Pick a caching strategy for the reports", 300, "cursor", False, [], []),
         ("demo-llll-0012", "waiting", "Tidy up the README badges", 200, "claude", False, [], []),
+        ("demo-mmmm-0013", "waiting", "Address review comments on the export PR", 900, "cursor", False, [], []),
+        ("demo-nnnn-0014", "waiting", "Wait for QA sign-off on the release", 2400, "claude", False, [], []),
     ]
     # "waiting on you" demo: (kind, seconds since asked, preview, question count, demo_snoozed).
     # Ages span the three escalation tiers (<2m, 2-10m, >10m).
@@ -3366,6 +3396,11 @@ def demo_agents():
         "demo-iiii-0009": [
             _li("linear", "issue", "Linear SEC-142", "", "", 5 * 86400, None),
             _li("origin", "pr", "PR #12 acme/payments", "", "", 3 * 86400, None)],
+        "demo-mmmm-0013": [
+            _li("github", "pr", "PR #483 acme/data-export", "", "https://github.com/acme/data-export/pull/483", 3 * 86400, pulse_ago),
+            _li("github", "ci", "CI on fix/export-review", "acme/data-export \u00b7 last: success", "", 7200, 900)],
+        "demo-nnnn-0014": [
+            _li("slack", "thread", "thread in #qa-releases", "Lena Park", "", 86400, 3000)],
     }
     out = []
     for idx, (uuid, status, title, ago, source, scheduled, subagents, workflows) in enumerate(samples):
@@ -3436,7 +3471,7 @@ def demo_agents():
             out[-1]["demo_snoozed"] = snoozed
         else:
             _apply_ask(out[-1], None, None)
-    return out
+    return out + extra
 
 
 def demo_detail(uuid):
@@ -3462,12 +3497,27 @@ def demo_detail(uuid):
 # Frontend (single embedded HTML/JS/CSS page)
 # --------------------------------------------------------------------------------------
 
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    '<path d="M16 9V6" stroke="#241c2b" stroke-width="3" stroke-linecap="round"/>'
+    '<circle cx="16" cy="4.5" r="3.5" fill="#ffd36b" stroke="#241c2b" stroke-width="1.5"/>'
+    '<rect x="0.5" y="15" width="5" height="9" rx="2" fill="#e07a2f" stroke="#241c2b" stroke-width="1.5"/>'
+    '<rect x="26.5" y="15" width="5" height="9" rx="2" fill="#e07a2f" stroke="#241c2b" stroke-width="1.5"/>'
+    '<rect x="3" y="9" width="26" height="22" rx="7" fill="#3fa7c4" stroke="#241c2b" stroke-width="2"/>'
+    '<rect x="6.5" y="12.5" width="19" height="15" rx="5" fill="#241c2b"/>'
+    '<circle cx="11.8" cy="18" r="3.2" fill="#bff3fa"/>'
+    '<circle cx="20.2" cy="18" r="3.2" fill="#bff3fa"/>'
+    '<rect x="12" y="23.4" width="8" height="2.4" rx="1.2" fill="#bff3fa"/>'
+    '</svg>'
+)
+
 PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Agent Office</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,__FAVICON__">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
 <style>
@@ -3651,6 +3701,7 @@ PAGE = r"""<!DOCTYPE html>
           <span class="pill" id="hud-ask" style="display:none"></span>
           <span class="pill" id="hud-beach" style="display:none">on beach: 0</span>
           <span class="pill" id="hud-later" style="display:none">&#9749; later: 0</span>
+          <span class="pill" id="hud-look" style="display:none">&#128301; lookout: 0</span>
           <span class="pill" id="hud-subs" style="display:none">subagents: 0</span>
           <span class="pill" id="hud-wf" style="display:none">workflows: 0</span>
         </div>
@@ -3830,6 +3881,8 @@ let vendDrops = {};   // slot idx -> {start,col,fromX,fromY} while a can is drop
 let deskAssign = {};  // agent id -> stable desk slot index (kept across refreshes)
 let seatAssign = {};  // agent id -> stable kitchen seat index
 let beachAssign = {}; // agent id -> stable beach spot index (finished agents)
+let lookAssign = {};  // agent id -> lookout spot index (LOOK.xs.length = in the "+N" overflow)
+let lookHit = null;   // {x0,y0,x1,y1,ids} the lookout "+N" badge (set each frame)
 let hover = null;
 let detailCache = {};
 let WINDOW_HOURS = 24;
@@ -3886,6 +3939,8 @@ let snoozed = (()=>{ try{ const r=JSON.parse(localStorage.getItem(SNOOZE_KEY)||'
   return (r && typeof r==='object' && !Array.isArray(r)) ? r : {}; }catch(e){ return {}; } })();
 function saveSnoozed(){ localStorage.setItem(SNOOZE_KEY, JSON.stringify(snoozed)); }
 function isAsking(a){ return !!(a && a.asking && a.question_id); }
+// idle and only listening (Slack / GitHub / ...): watches from the lookout window. Asking wins.
+function isLookout(a){ return !!a && !isAsking(a) && !!(a.listening||[]).length; }
 function snoozeKey(a){ return a.id+'|'+a.question_id; }
 function isSnoozed(a){ return isAsking(a) && snoozed[snoozeKey(a)]!=null; }
 // escalation tier by how long it has been waiting: 0 (<2 min), 1 (2-10 min), 2 (>10 min)
@@ -4014,10 +4069,11 @@ function knockScaleAt(y){ const top=H-Math.round(H*0.40), u=Math.max(0, Math.min
 // One dog OR cat OR agent-relocate fires every 30-60s, scheduled inside tick() off
 // the same rAF clock so it can't drift like a stray setInterval. These critters live
 // ONLY in the animation layer: pick(), hover, confetti and polling never see them.
-let amb = { dog:null, cat:null, plane:null, turkeys:null };   // at most one dog/cat/plane; a little turkey flock on Thanksgiving
+let amb = { dog:null, cat:null, plane:null, turkeys:null, critter:null };   // at most one dog/cat/plane/critter; a little turkey flock on Thanksgiving
 let nextEventAt = 0;                // performance.now() ms of the next event
 let lastEventType = null;           // avoid firing the same type twice in a row
 let nextPlaneAt = 0;                // performance.now() ms of the next window fly-by
+let nextCritterAt = 0;              // performance.now() ms of the next lookout bird / octo-critter
 
 // stable kitchen floor spots (hand-placed, ≥~44px apart, CLEAR of the fridge/counter,
 // the lounge table+poufs, the couch, the REFRESH! machine and the wall signs). Used
@@ -4153,6 +4209,7 @@ function drawRooms(){
 // desk scale for a WORK person (seated or walking in); SC for everyone else.
 function pscale(p){
   if(p && p.kind==='knock') return knockScaleAt(p.y);   // grows as it walks toward the viewer
+  if(p && p.kind==='lookout') return LOOK_SC;
   return (p && p.kind==='work' && p.deskScale) ? p.deskScale : SC;
 }
 
@@ -4168,7 +4225,9 @@ function rebuild(){
   const rest = active.filter(a=>!finishedIds.has(a.id));
   const workers = rest.filter(a=>a.status==='working');
   const parked  = rest.filter(a=>a.status!=='working' && isParked(a.id));    // ☕ coffee corner
-  const waiters = rest.filter(a=>a.status!=='working' && !isParked(a.id));
+  const idle    = rest.filter(a=>a.status!=='working' && !isParked(a.id));
+  const lookouts = idle.filter(isLookout);                                     // 🔭 lookout window
+  const waiters = idle.filter(a=>!isLookout(a));
 
   const next = [];
   const prevById = {}; people.forEach(p=>prevById[p.id]=p);
@@ -4198,6 +4257,12 @@ function rebuild(){
   parked.filter(a=>!(cafeAssign[a.id]<nSeats)).sort((a,b)=>laterInfo[a.id]-laterInfo[b.id]).forEach(a=>{
     let i=0; while(usedCafe.has(i)) i++;
     cafeAssign[a.id] = i<nSeats ? i : nSeats; if(i<nSeats) usedCafe.add(i); });
+  const lookIds = new Set(lookouts.map(a=>a.id)), nLook = LOOK.xs.length;
+  Object.keys(lookAssign).forEach(id=>{ if(!lookIds.has(id)) delete lookAssign[id]; });
+  const usedLook = new Set(Object.values(lookAssign).filter(i=>i<nLook));
+  lookouts.filter(a=>!(lookAssign[a.id]<nLook)).forEach(a=>{
+    let i=0; while(usedLook.has(i)) i++;
+    lookAssign[a.id] = i<nLook ? i : nLook; if(i<nLook) usedLook.add(i); });
   // unanswered, un-snoozed question forms walk up to the glass (they keep their kitchen seat);
   // monsters of either kind march there too
   monsterIds = new Set(waiters.filter(monsterDue).map(a=>a.id));
@@ -4335,6 +4400,21 @@ function rebuild(){
     }));
   });
 
+  // 🔭 lookout: listeners walk up to a window spot; overflow walks to the badge and joins "+N"
+  lookouts.forEach(a=>{
+    const old = prevById[a.id];
+    const li = lookAssign[a.id], spot = li<nLook;
+    const home = { x: spot ? LOOK.xs[li] : LOOK.badge.x, y: LOOK.y };
+    const cameFromElsewhere = !old || old.kind!=='lookout' || !old.home || old.home.x!==home.x || old.home.y!==home.y;
+    next.push(Object.assign(old||{}, {
+      id:a.id, agent:a, kind:'lookout',
+      x: old? old.x : W*0.5, y: old? old.y : k.y+8,
+      home, vx:0, vy:0, relocHome:null, stack:!spot,
+      mode: cameFromElsewhere ? 'walk' : old.mode,
+      seed:hash(a.id), variant:a.variant, feat:featuresForAgent(a),
+    }));
+  });
+
   // filtered-out scheduled agents: if they were on screen, keep them around just long
   // enough to walk off the bottom edge (a tidy "exit"); ones that were never visible
   // are simply omitted. Turning the filter back off re-adds them via the normal
@@ -4384,6 +4464,9 @@ function rebuild(){
   const hl=document.getElementById('hud-later');
   hl.textContent = '\u2615 later: '+parked.length;
   hl.style.display = parked.length ? '' : 'none';
+  const hlk=document.getElementById('hud-look');
+  hlk.textContent = '\u{1F52D} lookout: '+lookouts.length;
+  hlk.style.display = lookouts.length ? '' : 'none';
   // running subagents + active workflow runs across all agents (only shown when in use)
   const subCount = agents.reduce((n,a)=>n+(a.subs||0)+(a.wf_running_agents||0),0);
   const wfCount  = agents.reduce((n,a)=>n+((a.workflows||[]).length),0);
@@ -4445,6 +4528,14 @@ function talkBubble(x,y,n){
 
 const WALL_H = 78;
 const WIN = { x:20, y:8, w:Math.round(W*0.36), h:WALL_H-20 };  // sky-window glass rect (drawWindow args)
+// 🔭 lookout window: listening-only agents stand (backs to us, feet on the skirting) at the
+// window's right panes -- clear of the centred New Year neon, the left-corner streamers and
+// balloons, the HUD pills (top-left), and above every desk pod. Overflow becomes a "+N"
+// badge on the window frame right of the last spot (clear of the inspiration board).
+const LOOK_SC = 1.1;
+const LOOK = { y: WALL_H+2-Math.round(16*LOOK_SC),
+  xs: [WIN.x+WIN.w-66, WIN.x+WIN.w-41, WIN.x+WIN.w-16],
+  badge: { x: WIN.x+WIN.w+6, y: WIN.y+42, s: 1.2 } };
 
 function drawFloor(){
   const L=layout(), oh=L.office.h;
@@ -4679,6 +4770,7 @@ function drawWindow(x,y,w,h){
   }
   // occasional airliner drifting across the sky (clipped to the glass, behind the mullions)
   if(amb.plane){ ctx.save(); ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); drawPlane(amb.plane); ctx.restore(); }
+  if(amb.critter){ ctx.save(); ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); drawCritter(amb.critter); ctx.restore(); }
   // Godzilla stomping past the skyline (clipped to the glass, behind the mullions)
   if(godzilla.active){ ctx.save(); ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip(); drawGodzilla(x,y,w,h,night); ctx.restore(); }
   // chunky mullions: vertical panes + one horizontal transom (dark core + light edge)
@@ -5463,6 +5555,51 @@ function drawCafeHelpers(p, t){
     const hw=drawPlusBadge(bx, by, a.subs-shown);
     helperHits.push({ x:bx, y:by, r:Math.max(hw, 5), badge:true, parent, extra:subs.slice(shown), more:a.subs-shown });
   }
+}
+
+// ---- 🔭 lookout window: listening-only agents watch the sky for incoming messages ----
+function lookHidden(p){ return p.kind==='lookout' && p.stack && p.mode==='idle'; }
+// seen from behind, binoculars up; the head sweeps the sky slowly and follows a passing critter
+function drawLookout(p, t){
+  const f=p.feat||featuresFor(p.id||'x'), now=performance.now();
+  const sk=f.skin, sh=f.shirt, pants=f.pants, hair=f.hair, shoe='#4a3526', bino='#2a2d34';
+  const cr=amb.critter;
+  const sweep = cr ? Math.max(-2, Math.min(2, Math.round((cr.x-p.x)/40)))
+                   : Math.round(Math.sin(now*0.0007 + p.seed%97)*1.6);
+  const x=Math.round(p.x), y=Math.round(p.y), hx=x+sweep;
+  ctx.fillStyle='rgba(0,0,0,.20)'; ctx.beginPath(); ctx.ellipse(x,y+16,11,3,0,0,Math.PI*2); ctx.fill();
+  ro(x-6, y+4, 5, 9, pants); ro(x+1, y+4, 5, 9, pants);
+  px(x-1, y+5, 1, 8, shade(pants,-.20));
+  px(x-7, y+13, 6, 3, shoe); px(x+1, y+13, 6, 3, shoe);
+  ro(x-9, y-11, 18, 16, sh);
+  px(x-9,y-11,18,2,shade(sh,.18)); px(x-9,y+3,18,2,shade(sh,-.16)); px(x-9,y+4,18,1,shade(pants,-.10));
+  px(x, y-9, 1, 12, shade(sh,-.18));                                          // back seam
+  if(f.outfit===4) ro(x-6, y-13, 12, 5, shade(sh,-.22));                    // hood down on the back
+  ro(x-14, y-12, 5, 8, sh); ro(x+9, y-12, 5, 8, sh);                          // elbows out
+  ro(x-12+sweep, y-22, 4, 11, sh); ro(x+8+sweep, y-22, 4, 11, sh);            // forearms up to the face
+  px(x-12+sweep, y-23, 4, 2, sk); px(x+8+sweep, y-23, 4, 2, sk);
+  px(x-3, y-14, 6, 4, sk);
+  ro(hx-7, y-27, 14, 15, sk);
+  px(hx-8, y-21, 1, 3, sk); px(hx+7, y-21, 1, 3, sk);                         // ears
+  ro(hx-12, y-25, 5, 5, bino); ro(hx+7, y-25, 5, 5, bino);                    // barrels peeking past the head
+  px(hx-12, y-25, 5, 1, '#5a5f6a'); px(hx+7, y-25, 5, 1, '#5a5f6a');
+  px(hx-12, y-23, 1, 2, '#9fd3ff'); px(hx+11, y-23, 1, 2, '#9fd3ff');         // lens glints
+  if(f.female && f.femStyle===0) ro(hx-7, y-28, 14, 22, hair);              // long hair down the back
+  else if(f.hairStyle!==2 || f.female) ro(hx-7, y-28, 14, 12, hair);
+  if(f.female && f.femStyle===1) px(hx-1, y-18, 3, 8, hair);                // ponytail
+  if(f.female && (f.femStyle===2 || f.femStyle===3)) ro(hx-3, y-32, 6, 5, hair);
+  if(f.acc===2 || f.acc===4) ro(hx-7, y-30, 14, 5, f.accCol);               // cap / beanie from behind
+  else if(f.acc===3) px(hx-8, y-29, 16, 2, '#33343e');                       // headphone band
+  else if(f.acc===5){ px(hx, y-34, 1, 5, '#8f98a4'); px(hx-1, y-36, 3, 2, f.accCol); }
+}
+// the "+N" for listeners with no room at the window; hover lists them, click opens the list
+function drawLookoutBadge(){
+  lookHit=null;
+  const stack=people.filter(lookHidden);
+  if(!stack.length) return;
+  const b=LOOK.badge;
+  ctx.save(); scaleAbout(b.x, b.y, b.s); const hw=drawPlusBadge(b.x, b.y, stack.length); ctx.restore();
+  lookHit={ x0:b.x-(hw+2)*b.s, y0:b.y-7*b.s, x1:b.x+(hw+2)*b.s, y1:b.y+7*b.s, ids:stack.map(p=>p.id) };
 }
 
 // a wooden "RETIRED AGENTS" signpost planted in the sand (between umbrella + REFRESH)
@@ -6479,7 +6616,7 @@ function tick(now){
   // one lands it becomes a splat decal. Nothing new spawns once the 3-min deadline passes.
   if(now<angryUntil && now-lastPoopAt>240){
     lastPoopAt=now;
-    const throwers=people.filter(p=>p.kind!=='beach' && p.mode!=='drown' && !p.dead && p.x!=null && !cafeHidden(p));
+    const throwers=people.filter(p=>p.kind!=='beach' && p.mode!=='drown' && !p.dead && p.x!=null && !cafeHidden(p) && !lookHidden(p));
     const nThrow=throwers.length ? (1 + (Math.random()<0.55?1:0)) : 0;   // a few per second total
     for(let k=0;k<nThrow;k++){
       const p=throwers[(Math.random()*throwers.length)|0];
@@ -6572,7 +6709,7 @@ function tick(now){
             spawnGlassTap(p.x + 12*s, p.y - 21*s, tier, u>=0.2);
           }
         }
-      } else if(p.mode==='idle' && p.kind!=='cafe'){   // café seats are fixed spots in the nook
+      } else if(p.mode==='idle' && p.kind!=='cafe' && p.kind!=='lookout'){   // café seats / lookout spots are fixed
         if(p.kind==='beach'){
           p.x=Math.max(BEACH_X+16, Math.min(SHORE_X-16, p.x));   // stay on the sand, clear of the ocean
         } else {
@@ -7282,7 +7419,7 @@ function render(t){
   // everyone currently standing/walking (kitchen agents + workers still walking in),
   // interleaved with the ambient dog/cat so overlaps sort correctly by y (painter's).
   const drawList=[];
-  people.filter(p=> (p.kind!=='work' || !p.seated) && !cafeHidden(p)).forEach(p=> drawList.push({y:p.y+(p.kind==='knock'?1000:0), p}));
+  people.filter(p=> (p.kind!=='work' || !p.seated) && !cafeHidden(p) && !lookHidden(p)).forEach(p=> drawList.push({y:p.y+(p.kind==='knock'?1000:0), p}));
   drawList.push({y:CAFE.TY+2, cafeTable:true});   // just in front of the side seats
   if(amb.dog) drawList.push({y:amb.dog.y, dog:amb.dog});
   if(amb.cat) drawList.push({y:amb.cat.y, cat:amb.cat});
@@ -7295,6 +7432,7 @@ function render(t){
       else if(e.p.kind==='beach' && e.p.mode==='idle') drawBeachSitter(e.p,t);
       else if(e.p.kind==='cafe' && e.p.mode==='idle') drawCafeSitter(e.p,t);
       else if(e.p.monster || (e.p.unmorphUntil && e.p.unmorphUntil>bt)) drawMonsterAny(e.p,t,bt);
+      else if(e.p.kind==='lookout' && e.p.mode==='idle') drawLookout(e.p,t);
       else drawStanding(e.p,t);
       ctx.restore();
       // a WAITING (kitchen) agent's open background shells float above its head, so a running
@@ -7314,6 +7452,7 @@ function render(t){
     else if(e.cat) drawCat(e.cat, t);
     else if(e.turkey) drawTurkeyAny(e.turkey, t);
   }
+  drawLookoutBadge();
   if(tkArrows.length || tkFeathers.length || tkPops.length) drawTurkeyFx(bt);
   drawCracks(bt);                     // 👹 scratched/cracked "glass": over the scene, under every bubble + chip
   // supervisor "boss" visits: a stern suited figure delivering a fresh user instruction.
@@ -7346,7 +7485,7 @@ function render(t){
   }
   for(const p of people){
     if(p.x==null || !p.agent || !(p.agent.listening||[]).length || p.mode==='drown') continue;
-    if(!(p.kind==='work' || p.kind==='wait' || p.kind==='knock' || p.kind==='cafe') || cafeHidden(p)) continue;
+    if(!(p.kind==='work' || p.kind==='wait' || p.kind==='knock' || p.kind==='cafe' || p.kind==='lookout') || cafeHidden(p) || lookHidden(p)) continue;
     drawListenGlyphs(p, bt);
   }
   // "waiting on you" markers (above every sprite + bubble so the chip is always clickable)
@@ -7399,7 +7538,7 @@ function render(t){
     const bnow=performance.now();
     for(const p of people){
       if(!(p.blissUntil && bnow<p.blissUntil)) continue;
-      if(p.x==null || p.kind==='beach' || p.mode==='drown' || cafeHidden(p)) continue;
+      if(p.x==null || p.kind==='beach' || p.mode==='drown' || cafeHidden(p) || lookHidden(p)) continue;
       const seated=(p.kind==='work' && p.seated);
       const hx=seated ? p.deskX : p.x;
       const hy=(seated ? p.deskY-30*pscale(p) : p.y-34*SC);
@@ -7842,6 +7981,10 @@ function listenBounds(p){
 // fits, wrap into tiers on the roomier side, then slide inside the bounds (canvas edge wins)
 function listenLayout(p, n){
   const s=pscale(p), seated=p.kind==='work' && p.seated;
+  if(p.kind==='lookout' && p.mode==='idle'){                    // shoulder-to-shoulder at the glass: a row over the head
+    const x0=p.x-(n-1)*LISTEN_PITCH*s/2;
+    return { xs:Array.from({length:n}, (_,i)=>x0+i*LISTEN_PITCH*s), ys:Array(n).fill(p.y-38*s), s, dir:0 };
+  }
   const off=p.monster ? 35 : LISTEN_OFF;                       // a monster's raised claws are wide: sit outside them
   const hx=seated ? p.deskX : p.x, y=(seated ? p.deskY : p.y)-(p.monster ? 34*MONSTER_K : 23)*s, b=listenBounds(p);
   const span=(off+(n-1)*LISTEN_PITCH+LISTEN_HALF)*s;
@@ -8143,6 +8286,20 @@ function startPlane(now){
   };
 }
 
+// ---- a Slack-ish bird or a GitHub-ish octo-critter flits past the window for the lookout ----
+// (test hook: window.__critterInterval=[2000,4000])
+function scheduleCritter(now){
+  let mn=20000, mx=50000;
+  if(window.__critterInterval){ mn=window.__critterInterval[0]; mx=window.__critterInterval[1]; }
+  nextCritterAt = now + mn + Math.random()*(mx-mn);
+}
+function startCritter(){
+  const dir = Math.random()<0.5 ? 1 : -1;
+  amb.critter = { dir, kind: Math.random()<0.5 ? 'bird' : 'octo',
+    x: dir>0 ? WIN.x-12 : WIN.x+WIN.w+12, y: WIN.y + 9 + Math.random()*12,
+    spd: 34 + Math.random()*16, seed: (Math.random()*997)|0 };
+}
+
 // ---- 3) RELOCATE: a waiting agent strolls to a different open kitchen spot ----
 function startRelocate(now){
   const cands = people.filter(p=> p.kind==='wait' && p.mode==='idle');
@@ -8189,6 +8346,13 @@ function updateAmbient(now, dt){
   else if(now>=nextPlaneAt){ if(!amb.plane) startPlane(now); schedulePlane(now); }
   if(amb.plane){ const pl=amb.plane; pl.x += pl.dir*pl.spd*sec;
     if((pl.dir>0 && pl.x>WIN.x+WIN.w+24) || (pl.dir<0 && pl.x<WIN.x-24)) amb.plane=null; }
+  // something for the lookout to spot: only while somebody is watching from the window
+  if(people.some(p=>p.kind==='lookout')){
+    if(!nextCritterAt) scheduleCritter(now);
+    else if(now>=nextCritterAt){ if(!amb.critter) startCritter(); scheduleCritter(now); }
+  }
+  if(amb.critter){ const c=amb.critter; c.x += c.dir*c.spd*sec;
+    if((c.dir>0 && c.x>WIN.x+WIN.w+16) || (c.dir<0 && c.x<WIN.x-16)) amb.critter=null; }
   // Thanksgiving: a small flock of turkeys scurries across the floor the whole time the
   // theme is active (holiday-gated -- they never appear in a plain office or other theme).
   // Each runs edge-to-edge, then re-enters from the far side on a fresh lane/speed so the
@@ -8400,6 +8564,31 @@ function drawPlane(pl){
   px(x+6, y+2, 2, 2, body);                                                   // pointed nose (front)
   px(x-2, y+4, 7, 2, bodyDk);                                                  // swept wing under body
   px(x, y+2, 1, 1, porthole); px(x+2, y+2, 1, 1, porthole);                    // two cabin windows
+  ctx.restore();
+}
+
+// lookout critters, drawn at logical scale in window coords and mirrored to face their heading
+function drawCritter(c){
+  const now=performance.now(), flap=((now+c.seed*7)/150|0)&1;
+  const x=Math.round(c.x), y=Math.round(c.y + Math.sin(now*0.006 + c.seed)*2);
+  ctx.save();
+  if(c.dir<0){ ctx.translate(x,0); ctx.scale(-1,1); ctx.translate(-x,0); }
+  if(c.kind==='bird'){
+    const body='#4a154b';
+    px(x-7, y-1, 2, 2, '#e01e5a'); px(x-8, y-2, 1, 1, '#ecb22e');                // tail feathers
+    ro(x-5, y-2, 9, 5, body); px(x-4, y+2, 7, 1, shade(body,-.3));
+    ro(x+2, y-5, 5, 5, body); px(x+5, y-4, 1, 1, '#ffffff');                     // head + eye
+    px(x+7, y-3, 2, 1, '#ecb22e');                                               // beak
+    if(flap){ px(x-3, y-6, 5, 4, '#36c5f0'); px(x-3, y-6, 5, 1, '#9be3f7'); }   // wing up
+    else    { px(x-3, y+1, 5, 4, '#2eb67d'); px(x-3, y+4, 5, 1, shade('#2eb67d',-.3)); }
+  } else {
+    const ink='#24292f';
+    px(x-1, y-9, 1, 2, '#8f98a4'); px(x-3+(flap?0:2), y-10, 4, 1, '#e01e5a');  // propeller beanie
+    px(x-4, y-7, 2, 2, ink); px(x+3, y-7, 2, 2, ink);                            // ears
+    ro(x-4, y-6, 9, 8, ink);
+    px(x-2, y-4, 5, 3, '#f0d2a8'); px(x-1, y-3, 1, 1, ink); px(x+2, y-3, 1, 1, ink);
+    for(let i=0;i<4;i++) px(x-3+i*2, y+2+((i+flap)&1), 1, 2, ink);              // wiggling tentacles
+  }
   ctx.restore();
 }
 
@@ -8623,7 +8812,7 @@ function toCanvas(ev){
 function pick(mx,my){
   let best=null,bd=1e9;
   for(const p of people){
-    if(cafeHidden(p)) continue;               // in the "+N" mug stack: listed via the stack instead
+    if(cafeHidden(p) || lookHidden(p)) continue;   // in a "+N" stack: listed via the stack instead
     const seatedWorker = p.kind==='work' && p.seated;
     // hit-test against where the sprite is actually drawn
     const sx = seatedWorker ? p.deskX : p.x;
@@ -8782,11 +8971,14 @@ function onCanvasHover(m){
   const st=pickCafe(m.x,m.y,'stack');
   if(st){ hover=null; cv.style.cursor='pointer';
     nametag.innerHTML=cafeStackHTML(st); nametag.style.display='block'; placeNametag(m); return; }
+  if(inHit(lookHit,m.x,m.y)){ hover=null; cv.style.cursor='pointer';
+    nametag.innerHTML=lookStackHTML(lookHit); nametag.style.display='block'; placeNametag(m); return; }
   hover=pick(m.x,m.y);
   if(hover){
     cv.style.cursor='pointer';
     const a=hover.agent;
-    const where = hover.kind==='cafe' ? 'parked for later \u2615' : (a.status==='working' ? 'at a desk' : 'in the kitchen');
+    const where = hover.kind==='cafe' ? 'parked for later \u2615' : hover.kind==='lookout' ? 'on the lookout \u{1F52D}'
+                : (a.status==='working' ? 'at a desk' : 'in the kitchen');
     const meta = [a.project, a.last_activity_rel? ('active '+a.last_activity_rel):null,
                   (a.message_count!=null? a.message_count+' msgs':null),
                   (a.subs>0? (a.subs+' subagent'+(a.subs>1?'s':'')):null),
@@ -8845,6 +9037,7 @@ cv.addEventListener('click', e=>{
   const lc=pickListen(m.x,m.y);               // a listening glyph -> its agent's detail
   if(lc){ openDetail(lc.p.agent.id); return; }
   if(pickCafe(m.x,m.y,'stack')){ openCafe(); return; }   // the "+N" mug stack -> the café list
+  if(inHit(lookHit,m.x,m.y)){ openLookout(); return; }
   const p=pick(m.x,m.y);
   if(p){ openDetail(p.agent.id); return; }    // an individual sprite -> its detail overlay
   const cd=pickCandle(m.x,m.y);               // Hanukkah: a candle flame -> a floating wish
@@ -8870,6 +9063,13 @@ function cafeStackHTML(h){
   return '<div class="nt-name">+'+L.length+' more parked<span class="nt-badge waiting">later</span></div>'+
     '<div class="nt-text">'+L.slice(0,8).map(a=>(isAsking(a)?'\u2753 ':'')+esc(shortText(a.title||nameFor(a.id), 48))).join('<br>')+'</div>'+
     '<div class="nt-hint">'+(more>0 ? '\u2026and '+more+' more \u00b7 ' : '')+'no free seat \u2014 click to list everyone</div>';
+}
+function lookStackHTML(h){
+  const L=(h.ids||[]).map(id=>agents.find(a=>a.id===id)).filter(Boolean), more=L.length-8;
+  const kinds=a=>[...new Set((a.listening||[]).map(e=>LISTEN_NAME[e.kind]||e.kind))].join(', ');
+  return '<div class="nt-name">+'+L.length+' more on the lookout<span class="nt-badge waiting">listening</span></div>'+
+    '<div class="nt-text">'+L.slice(0,8).map(a=>esc(shortText(a.title||nameFor(a.id), 40))+' <span class="nt-sub">('+esc(kinds(a))+')</span>').join('<br>')+'</div>'+
+    '<div class="nt-hint">'+(more>0 ? '\u2026and '+more+' more \u00b7 ' : '')+'no room at the window \u2014 click to list everyone</div>';
 }
 
 function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
@@ -8902,7 +9102,7 @@ async function openDetail(id){
   let d=detailCache[id];
   if(!d){
     try{ const res=await fetch('/api/agent/'+encodeURIComponent(id)); d=await res.json(); detailCache[id]=d; }
-    catch(err){ toast('failed to load'); return; }
+    catch(err){ toast(err instanceof TypeError ? SERVER_DOWN_MSG : 'failed to load', {ms:4000}); return; }
   }
   if(!d||d.error){ toast('not found'); return; }
   // detailCache is long-lived: take the asking state (and status) from the latest poll
@@ -9026,7 +9226,7 @@ function wireKRows(kb){
       const id=b.closest('.krow').getAttribute('data-id'), park=b.getAttribute('data-act')==='park';
       if(setParked([id], park)) toast(park ? '\u2615 '+nameFor(id)+' parked for later' : nameFor(id)+' is back in the kitchen');
       if(currentDetail){ updateLaterBtn(currentDetail.id); updateFinishBtn(currentDetail.id); }
-      (kMode==='cafe' ? openCafe : openKitchen)();
+      ({cafe:openCafe, lookout:openLookout}[kMode] || openKitchen)();
     });
   });
 }
@@ -9057,6 +9257,21 @@ function openCafe(){
     kb.innerHTML='<div class="k-empty">The coffee corner is empty.<br>Park a chat with &#9749; LATER to come back to it later.</div>';
   } else {
     kb.innerHTML=kRowsHTML(parked, 'unpark');
+    wireKRows(kb);
+  }
+  kb.scrollTop=0;
+  koverlay.style.display='flex';
+}
+function openLookout(){
+  kMode='lookout';
+  const look=people.filter(p=>p.kind==='lookout').sort((p,q)=>(lookAssign[p.id]||0)-(lookAssign[q.id]||0));
+  document.getElementById('k-title').textContent='On the lookout ('+look.length+')';
+  document.getElementById('k-all').style.display='none';
+  const kb=document.getElementById('kbody');
+  if(!look.length){
+    kb.innerHTML='<div class="k-empty">Nobody is on the lookout.<br>Idle agents listening on Slack / GitHub watch from the window.</div>';
+  } else {
+    kb.innerHTML=kRowsHTML(look, 'park');
     wireKRows(kb);
   }
   kb.scrollTop=0;
@@ -9198,7 +9413,7 @@ document.getElementById('whip').addEventListener('click',()=>{
 // filter), not already on the beach, and not seated/working.
 document.getElementById('sweep-kitchen').addEventListener('click',()=>{
   const active = hideScheduled ? agents.filter(a=>!a.scheduled) : agents;
-  const kitchen = active.filter(a=>!finishedIds.has(a.id) && a.status!=='working' && !isParked(a.id));
+  const kitchen = active.filter(a=>!finishedIds.has(a.id) && a.status!=='working' && !isParked(a.id) && !isLookout(a));
   if(!kitchen.length){ toast('kitchen is empty'); return; }
   kitchen.forEach(a=>finishedIds.add(a.id));
   saveFinished();
@@ -9230,9 +9445,16 @@ function toast(msg, opts){ const el=document.getElementById('toast'); el.textCon
   clearTimeout(toastT); toastT=setTimeout(()=>el.style.display='none',ms); }
 
 // ---- data polling ----
+// a dead server leaves the last poll on screen, so say so instead of failing every click
+const SERVER_DOWN_MSG='office server is offline \u2014 restart ./run.sh';
+let serverDown=false;
 async function refresh(){
   try{
-    const res=await fetch('/api/agents'); const data=await res.json();
+    let res;
+    try{ res=await fetch('/api/agents'); }
+    catch(e){ if(!serverDown) toast(SERVER_DOWN_MSG, {ms:4000}); serverDown=true; return; }
+    serverDown=false;
+    const data=await res.json();
     // active holiday theme(s) for the live office. window.__forceHoliday (a name, '' for
     // none) is a client-side dev override; otherwise trust the server (--holiday/--date).
     activeHolidays = (window.__forceHoliday!==undefined)
@@ -9522,7 +9744,7 @@ requestAnimationFrame(tick);
 </script>
 </body>
 </html>
-"""
+""".replace("__FAVICON__", quote(FAVICON_SVG, safe=""))
 
 
 # --------------------------------------------------------------------------------------
@@ -9556,6 +9778,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 self._send(200, PAGE, "text/html")
+                return
+            if path in ("/favicon.ico", "/favicon.svg"):
+                self._send(200, FAVICON_SVG, "image/svg+xml")
                 return
             if path == "/api/version":
                 # dev hot-reload signal: the page reloads itself when this token changes
@@ -9652,6 +9877,9 @@ def main():
     ap.add_argument("--demo-working", type=int, default=0, metavar="N",
                     help="TEST HOOK: populate the office with exactly N synthetic WORKING "
                          "agents (implies --demo) to verify dynamic desk scaling. 0 = off.")
+    ap.add_argument("--demo-lookout", type=int, default=0, metavar="N",
+                    help="TEST HOOK: add N synthetic idle LISTENING agents (implies --demo) "
+                         "to verify the lookout window overflow. 0 = off.")
     ap.add_argument("--holiday", default=None,
                     choices=["halloween", "christmas", "hanukkah", "thanksgiving",
                              "newyear", "none"],
@@ -9683,12 +9911,13 @@ def main():
         return
 
     global SUBAGENT_ACTIVE_SECONDS, SHOW_WORKFLOWS, WATCH_MODE
-    global DEMO_WORKING, HOLIDAY_OVERRIDE, HOLIDAY_DATE
+    global DEMO_WORKING, DEMO_LOOKOUT, HOLIDAY_OVERRIDE, HOLIDAY_DATE
     SUBAGENT_ACTIVE_SECONDS = max(15, args.active_secs)
     SHOW_WORKFLOWS = not args.no_workflows
     WATCH_MODE = args.watch
     DEMO_WORKING = max(0, args.demo_working)
-    if DEMO_WORKING:
+    DEMO_LOOKOUT = max(0, args.demo_lookout)
+    if DEMO_WORKING or DEMO_LOOKOUT:
         args.demo = True
     HOLIDAY_OVERRIDE = args.holiday
     if args.date:
